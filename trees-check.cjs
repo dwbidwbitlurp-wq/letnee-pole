@@ -10,7 +10,7 @@ global.window=globalThis;
 require(path.join(root,'terrain.js'));
 require(path.join(root,'trees-atlas.js'));
 const {
-  treeSkeleton,makeSprig,forestLayout,FORM,SUN,add,dot,cross,length,sprayPoint
+  treeSkeleton,makeSprig,forestLayout,FORM,SUN,add,dot,cross,length,sprayPoint,shootBoxes,nearShootBox,SHOOT_BLOCK,rand
 }=require(path.join(root,'trees.js'));
 const atlas=window.MeadowTreeAtlas, terrain=window.MeadowTerrain;
 const sun={x:SUN[0],y:SUN[1],z:SUN[2]};
@@ -24,10 +24,10 @@ function texture(key) {
   assert.equal(bytes.toString('ascii',8,12),'WEBP');
   assert.equal(bytes.readUInt32LE(4),bytes.length-8,'Truncated '+key);
 }
-for(const tag of ['crown','bunch','leaflets','tissue','bark'])texture(tag);
+for(const tag of ['crown','bunch','leaflets','terminals','tissue','bark'])texture(tag);
 assert.equal(atlas.visibility.length,17,'Unexpected prototype count');
 let stems=0,probes=0,blades=0;
-for(let type=0;type<FORM.length;type++)for(let variant=0;variant<10;variant++) {
+for(let type=0;type<FORM.length;type++)for(let variant=0;variant<(type===0?11:10);variant++) {
   const s=makeSprig(type,variant);
   assert(s.leaves.length>0&&s.twig.length>0);
   for(const leaf of s.leaves){
@@ -83,6 +83,37 @@ for(let i=0;i<high.active.length;i++) {
   if(a.layered)layerCount++;
 }
 assert(layerCount>=1,'Missing staggered regrowth');
+// All three sparse edge shapes must remain present in both the geometric
+// band and its dedicated proxy atlas. A signed X-frame points down for the
+// long pendant extension, keeping blades on their own parent under yaw.
+const rim=treeSkeleton(0).sprays.filter(s=>s.atlas>=8);
+assert.deepEqual([...new Set(rim.map(s=>s.atlas))].sort((a,b)=>a-b),[8,9,10]);
+for(const shoot of rim.filter(s=>s.atlas===10)){
+  assert(shoot.side[1]<-.1,'Mature blade no longer falls under gravity');
+}
+const hanging=makeSprig(0,10);
+assert.equal(hanging.leaves.length,6);
+assert(hanging.leaves.every(leaf=>hanging.twig.some(t=>t.q===leaf.p)),'Detached hanging petiole');
+// The broad phase must not change which branches are represented in 3D,
+ // even on anisotropically scaled, rotated trees and at the sphere boundary.
+const random=rand(19815);
+for(let sample=0;sample<12;sample++){
+  const shape=treeSkeleton(sample===11?24:sample%8);
+  const boxes=shootBoxes(shape.sprays);
+  const width=random(.31,1.43),tall=random(.24,1.37),radius=random(1.35,6.1);
+  const angle=random(-Math.PI,Math.PI),ca=Math.cos(angle),sa=Math.sin(angle);
+  for(let trial=0;trial<20;trial++){
+    const p=shape.sprays[Math.floor(random(0,shape.sprays.length))].p;
+    const ex=p[0]+random(-4,4),ey=p[1]+random(-3,3),ez=p[2]+random(-4,4);
+    for(let k=0;k<shape.sprays.length;k++){
+      const q=shape.sprays[k].p, dx=(q[0]-ex)*width,dz=(q[2]-ez)*width,dy=(q[1]-ey)*tall;
+      const wx=ca*dx+sa*dz,wz=ca*dz-sa*dx;
+      const box=6*Math.floor(k/SHOOT_BLOCK);
+      if(wx*wx+wz*wz+dy*dy<=radius*radius)
+        assert(nearShootBox(boxes,box,ex,ey,ez,width*width,tall*tall,radius*radius),'Lost socket at rotated box boundary');
+    }
+  }
+}
 const first=high.active[0];
 assert(first.x===88&&first.z===-5&&first.type===0,'Lost hornbeam viewpoint');
 assert(high.shade(0,25)<.2&&high.shade(first.x,first.z)>.2);

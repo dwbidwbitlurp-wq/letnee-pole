@@ -541,6 +541,80 @@ float aloft(float h,float u,float v,int q){
 // A more diffuse altocumulus / stratiform deck sits above the lens-shaped
 // thermals. The four height intervals are sampled independently in game,
 // retaining the occlusion and relative motion of the higher layers.
+
+// A tilted, coherent parcel is sampled at four heights. The blue openings
+// between thermals come from dry intrusions; independent crosswinds also
+// bend the maturing turrets. Both fields repeat exactly across the tile.
+static void upperParcels(vector<u8>& img) {
+ constexpr int S=512;
+ constexpr double span=20480, step=span/S;
+ struct Parcel {double x,z,rx,rz,shear,amp;};
+ struct Wind {double x,z,rx,rz,shear,axis,velocity;};
+ static constexpr Parcel parcels[]={
+     {621, -4321, 323, 280, +0.226, -0.22589},
+     {1063, -4798, 243, 310, +0.195, +0.27073},
+     {-2127, -4777, 157, 1046, +0.202, -0.3758},
+     {1302, -9752, 383, 542, -0.068, +0.08679},
+     {-105, -5202, 146, 581, +0.119, -0.40162},
+     {1369, -4372, 169, 1041, +0.325, -0.08383},
+     {-672, -6703, 302, 328, -0.259, -0.38443},
+     {-4225, -7157, 423, 739, -0.268, +0.03712},
+     {-6007, -10594, 234, 817, +0.05, +0.29837},
+     {499, -9877, 494, 595, -0.283, +0.06532},
+     {1582, -5738, 224, 415, +0.296, +0.09576},
+     {2488, -9562, 271, 478, +0.043, +0.09611},
+     {123, -11871, 435, 322, +0.15, +0.44541},
+     {-1089, -5053, 177, 940, -0.31, +0.39575},
+ };
+ static constexpr Wind winds[]={
+     {1500, -5110, 339, 980, +0.185, 1, +48.85179},
+     {-1797, -4943, 284, 1205, -0.219, 0, -84.68691},
+     {1669, -5709, 289, 1264, -0.341, 1, +84.6866},
+     {908, -4385, 366, 1094, +0.056, 0, +20.04813},
+     {2016, -6491, 356, 471, +0.013, 1, -50.65837},
+     {-2033, -5426, 364, 461, -0.27, 1, +36.87581},
+     {169, -6152, 408, 1190, -0.233, 0, +88.31802},
+     {2526, -6684, 891, 814, -0.017, 1, -42.59245},
+     {-570, -6374, 320, 737, -0.331, 0, -56.66518},
+     {1915, -4519, 333, 486, -0.228, 0, -29.2549},
+ };
+ constexpr double water[4]={.56,1.,.93,.58};
+ auto weight=[](double x,double z,const auto& e){
+    double dx=remainder(x-e.x,span),dz=remainder(z-e.z,span);
+    double u=(dx+e.shear*dz)/e.rx,v=dz/e.rz, r=u*u+v*v;
+    if(r>=6.2) return 0.;
+    double t=clamp((r-2.4)/3.8,0.,1.);
+    return exp(-1.15*r)*(1.-t*t*(3.-2.*t));
+ };
+ // Adjust water content, not baked pixel brightness. The runtime still
+ // integrates thickness, sunlight and parallax along every viewing ray.
+ #pragma omp parallel for schedule(static)
+ for(int z=0;z<S;z++)for(int x=0;x<S;x++)for(int k=0;k<4;k++){
+    double px=(x+.5)*step+11.5*(k-1.4),pz=(z+.5)*step+43.1*(k-1.4);
+    double wet=0.;
+    for(const auto& e:parcels)wet+=e.amp*weight(px,pz,e);
+    int i=(z*S+x)*4+k;double a=img[i]/255.;
+    img[i]=u8(sqrt(clamp(a*a+water[k]*wet,0.,1.))*255.+.5);
+ }
+ const vector<u8> before=img;
+ #pragma omp parallel for schedule(static)
+ for(int z=0;z<S;z++)for(int x=0;x<S;x++)for(int k=0;k<4;k++){
+    double px=(x+.5)*step+11.5*(k-1.4),pz=(z+.5)*step+43.1*(k-1.4);
+    double dx=0.,dz=0.;
+    for(const auto& e:winds){
+      double shift=e.velocity*weight(px,pz,e);
+      if(e.axis==0)dx+=shift;else dz+=shift;
+    }
+    double vx=x+dx/step,vz=z+dz/step;
+    int ix=int(floor(vx)),iz=int(floor(vz));
+    double fx=vx-ix,fz=vz-iz;
+    auto read=[&](int a,int b){return before[(((b+S)%S)*S+(a+S)%S)*4+k];};
+    double lo=(1.-fx)*read(ix,iz)+fx*read(ix+1,iz);
+    double hi=(1.-fx)*read(ix,iz+1)+fx*read(ix+1,iz+1);
+    img[(z*S+x)*4+k]=u8((1.-fz)*lo+fz*hi+.5);
+ }
+}
+
 void upperSky(){
  constexpr int S=512;
  constexpr float span=20480, step=span/S;
@@ -659,6 +733,7 @@ void upperSky(){
    }
    img.swap(tmp);
  }
+ upperParcels(img);
  save("sky-upper.raw",img);
  fprintf(stderr,"Upper deck: %zu bank clusters\n",clouds.size());
 }

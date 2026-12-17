@@ -36,12 +36,6 @@
       yield;
     }
   }
-  function* noise(n, rand) {
-    const a = new Float32Array(n);
-    yield* blocks(n,(lo,hi)=>rand.fill(a,lo,hi),4096);
-    return a;
-  }
-
   // Mix octave-sized, softly resonant bands into an acoustic material.
   function* band(dest, input, hz, q, weight) {
     const w = TAU * hz / SR;
@@ -60,8 +54,26 @@
     },4096);
   }
   function* shaped(n, rand, bands) {
-    const a = new Float32Array(n), src = yield* noise(n, rand);
-    for (const [hz, q, amp] of bands) yield* band(a, src, hz, q, amp);
+    const a=new Float32Array(n), block=2048, src=new Float32Array(block);
+    // Stream each small noise block through the filter bank before moving
+    // on. The whole source need not sit beside every finished sample.
+    const bank=bands.map(([hz,q,weight])=>{
+      const w=TAU*hz/SR, alpha=Math.sin(w)*.5/q, k=1/(1+alpha);
+      return {b:alpha*k,a1:2*Math.cos(w)*k,a2:(alpha-1)*k,weight,x1:0,x2:0,y1:0,y2:0};
+    });
+    for(let i=0;i<n;i+=block) {
+      const count=Math.min(block,n-i);
+      rand.fill(src,0,count);
+      for(const f of bank) {
+        let {x1,x2,y1,y2,b,a1,a2,weight}=f;
+        for(let j=0;j<count;++j) {
+          const x=src[j], y=b*(x-x2)+a1*y1+a2*y2;
+          a[i+j]+=weight*y; x2=x1;x1=x;y2=y1;y1=y;
+        }
+        f.x1=x1;f.x2=x2;f.y1=y1;f.y2=y2;
+      }
+      yield;
+    }
     return a;
   }
   // Randomly paced changes on multiple scales keep the sound of one patch
@@ -70,15 +82,17 @@
     const phase={v:1,v2:1,n:0,j:0};
     yield* blocks(a.length,(lo,hi)=>{
       let {v,v2,n,j}=phase;
-      for(let i=lo;i<hi;i++,j++) {
+      let i=lo;
+      while(i<hi) {
         if(j===n) {
-          v=v2;
-          v2=1+(rand()*2-1)*depth;
-          n=Math.max(2,(SR*seconds*(.44+1.15*rand()))|0);
-          j=0;
+          v=v2;v2=1+(rand()*2-1)*depth;
+          n=Math.max(2,(SR*seconds*(.44+1.15*rand()))|0);j=0;
         }
-        const t=j/n;
-        a[i]*=mix(v,v2,t*t*(3-2*t));
+        const end=Math.min(hi,i+n-j), d=v2-v;
+        for(;i<end;i++,j++) {
+          const t=j/n;
+          a[i]*=v+d*(t*t*(3-2*t));
+        }
       }
       phase.v=v; phase.v2=v2; phase.n=n; phase.j=j;
     },4096);
@@ -128,16 +142,28 @@
     const cross = Math.floor(SR * loopFade), n = a.length - cross;
     const out=a.subarray(0,n);
     let power=0,peak=1e-9;
-    yield* blocks(n,(lo,hi)=>{
-      let energy=power,highest=peak;
-      for(let i=lo;i<hi;++i) {
-        const w = i < cross ? Math.PI * .5 * i / cross : 0;
-        const v = i < cross ? a[n + i] * Math.cos(w) + a[i] * Math.sin(w) : a[i];
-        out[i] = v;
-        energy+=v*v; highest=Math.max(highest,Math.abs(v));
-      }
-      power=energy; peak=highest;
-    });
+    if(!cross) {
+      // A one-shot is peak-normalised. It needs no RMS pass or crossfade
+      // writeback through the full sample, only the magnitude maximum.
+      yield* blocks(n,(lo,hi)=>{
+        let highest=peak;
+        for(let i=lo;i<hi;++i) highest=Math.max(highest,Math.abs(a[i]));
+        peak=highest;
+      });
+    } else {
+      yield* blocks(n,(lo,hi)=>{
+        let energy=power,highest=peak, i=lo;
+        for(const end=Math.min(hi,cross);i<end;++i) {
+          const w=Math.PI*.5*i/cross;
+          const v=a[n+i]*Math.cos(w)+a[i]*Math.sin(w);
+          out[i]=v; energy+=v*v; highest=Math.max(highest,Math.abs(v));
+        }
+        for(;i<hi;++i) {
+          const v=a[i]; energy+=v*v; highest=Math.max(highest,Math.abs(v));
+        }
+        power=energy;peak=highest;
+      });
+    }
     const gain = loopFade ? Math.min(.95 / peak, .105 / Math.sqrt(power / n + 1e-14)) : .89 / peak;
     yield* blocks(n,(lo,hi)=>{ for(let i=lo;i<hi;i++) out[i]*=gain; },16384);
     return out;
@@ -495,7 +521,7 @@
     let prevX = NaN, prevZ = NaN, positionX = 0, positionZ = 0;
     let rightX = 1, rightZ = 0, cosPitch = 1, sinPitch = 0, positionY = 1.62, measuredSpeed = 0;
     const cell=28;
-    let trees,cells,links,treeCount=0,cursor=0, lastZoneX=NaN, lastZoneZ=NaN;
+    let trees,cells,links,treeCount=0,cursor=0,crownRadius=0, lastZoneX=NaN, lastZoneZ=NaN;
     const voices = new Set(), beds = [], samples = Object.create(null);
     const look = ctx.THREE && ctx.THREE.Vector3 ? new ctx.THREE.Vector3() : null;
     const visible = () => hasStarted && !disposed && !paused && !muted && volume>0 && !documentHidden;
@@ -518,7 +544,30 @@
     // Small, reusable ear pairs for local sources. Approximate the extra
     // path round the head, shadowing of the far ear and a moving pinna
     // notch. No impulse-response download or first-use HRTF table load.
-    const directions=new Map();
+    const directions=new Map(), stereoDirections=new Map(), footSides=[null,null];
+    // Heel taps use two fixed listener-relative spots. Other mobile voices
+    // use a small pool of moving stereo spots. Do not construct and throw
+    // away a fresh spatial node for every step and passing grasshopper.
+    function localDirection(node,side) {
+      if(!ac.createStereoPanner) { node.connect(eventBus);return null; }
+      const lane=side<0 ? 0 : 1;
+      if(!footSides[lane]) {
+        const p=ac.createStereoPanner();p.pan.value=side;p.connect(eventBus);footSides[lane]=p;
+      }
+      node.connect(footSides[lane]);
+      return null; // owned by the scene, not this footstep
+    }
+    function simpleDirection(node,now) {
+      if(!ac.createStereoPanner) { node.connect(eventBus);return null; }
+      let slot;
+      for(const [p,available] of stereoDirections) if(available<=now) {slot=p;break;}
+      if(!slot) {
+        if(stereoDirections.size>=8) return position(node,0,eventBus);
+        slot=ac.createStereoPanner();slot.connect(eventBus);
+      }
+      stereoDirections.set(slot,Infinity);node.connect(slot);
+      return slot;
+    }
     function makeDirection() {
       if(!headRelated || !ac.createDelay || !ac.createChannelMerger ||
           !ac.createBiquadFilter || directions.size>=5) return null;
@@ -548,7 +597,7 @@
         if(available<=now) { pan=p; break; }
       }
       if(!pan) pan=makeDirection();
-      if(!pan) return position(node,0,eventBus);
+      if(!pan) return simpleDirection(node,now);
       directions.set(pan,Infinity);
       node.connect(pan.input);
       return pan;
@@ -556,6 +605,7 @@
     function releaseDirection(pan) {
       if(!pan) return;
       if(directions.has(pan)) directions.set(pan,ac.currentTime+.018);
+      else if(stereoDirections.has(pan)) stereoDirections.set(pan,ac.currentTime+.018);
       else pan.disconnect();
     }
     function move(param,value,now,first,slew=.019) {
@@ -684,21 +734,67 @@
     }
     // Nearby crests can screen a distant insect or bird. Sample the hill,
     // not the renderer, so this also works with a panorama and no WebGL.
-    function propagation(v,dx,dy,dz,distance,now,first) {
-      let cover=0;
-      if(distance>9 && ctx.terrain && ctx.terrain.height) {
-        for(let i=1;i<=3;i++) {
-          const u=i*.25;
-          const ground=ctx.terrain.height(positionX+dx*u,positionZ+dz*u);
-          if(Number.isFinite(ground)) cover=Math.max(cover,smooth((ground-positionY-dy*u+.17)/1.8));
+    function throughCrowns(dx,dy,dz,distance) {
+      if(!cells || !trees || !treeCount || !crownRadius) return 0;
+      // A sphere around the player is not a sound barrier. Intersect the
+      // path with actual rooted crowns, modelled as bounded ellipsoids.
+      // Skip the remote tail (also absent from the baked 360 layout).
+      const ux=positionX,uz=positionZ,uy=positionY;
+      const span=Math.min(1,52/distance), bx=ux+dx*span,bz=uz+dz*span, rmax=crownRadius;
+      const ix=Math.floor((Math.min(ux,bx)-rmax)/cell),jx=Math.floor((Math.max(ux,bx)+rmax)/cell);
+      const iz=Math.floor((Math.min(uz,bz)-rmax)/cell),jz=Math.floor((Math.max(uz,bz)+rmax)/cell);
+      const horiz=dx*dx+dz*dz, inv=1/Math.max(.00001,horiz);
+      let metres=0;
+      for(let x=ix;x<=jx;x++)for(let z=iz;z<=jz;z++) {
+        for(let n=cells[bucket(x,z)];n>=0;n=links[n]) {
+          const tr=trees[n],r=clamp((Number.isFinite(tr.r)?tr.r:4.1)*.92,.35,22),r2=r*r;
+          const rx=ux-tr.x,rz=uz-tr.z,along=rx*dx+rz*dz;
+          const nearest=clamp(-along*inv,0,span), ex=rx+nearest*dx,ez=rz+nearest*dz;
+          if(ex*ex+ez*ez>=r2) continue;
+          const h=tr.h||Math.max(1.3,1.9*(tr.r||4.1));
+          const ground=Number.isFinite(tr.y) ? tr.y : ctx.terrain.height(tr.x,tr.z);
+          if(!Number.isFinite(ground)) continue;
+          const ry=uy-ground-.655*h, vr=Math.max(.5,h*.344),v2=1/(vr*vr),rr=1/r2;
+          const a=horiz*rr+dy*dy*v2,b=along*rr+ry*dy*v2;
+          const c=(rx*rx+rz*rz)*rr+ry*ry*v2-1, disc=b*b-a*c;
+          if(disc<=0 || a<1.e-6) continue;
+          const half=Math.sqrt(disc),from=Math.max(0,(-b-half)/a),to=Math.min(span,(-b+half)/a);
+          if(to>from) metres+=(to-from)*distance;
+          if(metres>52) return 52;
         }
       }
+      return metres;
+    }
+    function propagation(v,dx,dy,dz,distance,now,first) {
+      let cover=0, foliage=0;
+      if(distance>9 && ctx.terrain && ctx.terrain.height) {
+        for(let i=1;i<=3;i++) {
+          const u=i*.25,x=positionX+dx*u,z=positionZ+dz*u;
+          const ground=ctx.terrain.height(x,z);
+          if(!Number.isFinite(ground)) continue;
+          const above=positionY+dy*u-ground;
+          cover=Math.max(cover,smooth((.17-above)/1.8));
+          // Understorey scatters a little high-frequency sound, the leafy
+          // layer more, and a ray well above the treetops none. The track
+          // through the trees matters, not just which side the player is on.
+          if(above>.1 && above<20 && distance>11) {
+            foliage+=forestAt(x,z)*(.34+.66*smooth((above-1.6)/4.2))*smooth((20-above)/5.5);
+          }
+        }
+        if(distance>11) {
+          const coarse=foliage*distance/3;
+          // In low-power mode the continuous habitat mask still supplies
+          // transmission without running the individual crown tests.
+          const metres=spatialDetail && treeCount ? .23*coarse+.91*throughCrowns(dx,dy,dz,distance) : coarse;
+          foliage=metres>0 ? (1-Math.exp(-metres/20))*smooth((distance-11)/13) : 0;
+        } else foliage=0;
+      }
       if(v.air) {
-        const gain=-Math.min(15, .076*distance + 8.7*cover);
+        const gain=-Math.min(15, .076*distance + 8.7*cover + 4.2*foliage);
         if(first) v.air.gain.value=gain;
         else v.air.gain.setTargetAtTime(gain,now,.14);
       }
-      v.pass=1-.58*cover;
+      v.pass=(1-.58*cover)*(1-.056*foliage);
       v.nextRay=now+.22;
     }
     function locate(v, now, first) {
@@ -744,7 +840,7 @@
     function play(sample, rate, vol, spatial) {
       if(!sample || voices.size>=12) return;
       const src=ac.createBufferSource(), level=ac.createGain();
-      const pan=spatial.local ? position(level,spatial.panFixed,eventBus) : directional(level);
+      const pan=spatial.local ? localDirection(level,spatial.panFixed) : directional(level);
       src.buffer=sample;
       src.playbackRate.value=rate;
       // An eroded patch has fewer stems to swish, and wet fallen leaves
@@ -842,15 +938,22 @@
       }
       do {
         const task=tasks[0];
-        let data;
-        if(!task.hydrate) {
-          if(!task.iterator) task.iterator=generate(seed,task.type,task.i);
-          const block=task.iterator.next();
-          if(!block.done) continue;
-          data=block.value;
+        try {
+          let data;
+          if(!task.hydrate) {
+            if(!task.iterator) task.iterator=generate(seed,task.type,task.i);
+            const block=task.iterator.next();
+            if(!block.done) continue;
+            data=block.value;
+          }
+          tasks.shift(); finish(task,data);
+        } catch (_) {
+          if(tasks[0]===task) tasks.shift();
+          delete raw[task.key];
+          // Under transient memory pressure a missing optional variation
+          // should not tear down the ready wind, footsteps and every bird.
+          if(!(hasStarted && task.i>0 && samples[task.type+0])) { teardown();return; }
         }
-        tasks.shift();
-        try { finish(task,data); } catch (_) { teardown(); return; }
         if(!hasStarted && !idle && task.type==='air') break;
       } while(tasks.length && clock()<until);
       enqueue();
@@ -878,11 +981,11 @@
     function ensureIndex(current,limit,reset=false) {
       if(!current) {
         trees=cells=links=null;
-        treeCount=cursor=nearby.length=weights.length=0;
+        treeCount=cursor=crownRadius=nearby.length=weights.length=0;
         return;
       }
       if(current!==trees || current.length!==treeCount || reset) {
-        trees=current; treeCount=cursor=current.length;
+        trees=current; treeCount=cursor=current.length; crownRadius=0;
         refreshZone=-Infinity;
         if(!cells) cells=new Int32Array(4096);
         if(!links || links.length<treeCount) links=new Int32Array(treeCount);
@@ -893,6 +996,7 @@
       while(cursor>end) {
         const n=--cursor, tree=current[n];
         if(!tree || !Number.isFinite(tree.x) || !Number.isFinite(tree.z)) continue;
+        crownRadius=Math.max(crownRadius,clamp(.92*(Number.isFinite(tree.r)?tree.r:4.1),.35,22));
         const key=bucket(Math.floor(tree.x/cell),Math.floor(tree.z/cell));
         links[n]=cells[key]; cells[key]=n;
       }
@@ -1020,7 +1124,37 @@
       return Number.isFinite(gust) ? clamp(gust) :
         clamp(.5+.26*Math.sin(.43*x+.145*z-1.08*t)+.17*Math.sin(.15*x-.074*z-.48*t)+.1*Math.sin(.84*x+.41*z-1.95*t));
     }
-    let ear;
+    let ear,poseAt=-Infinity,poseX=0,poseY=0,poseZ=0,poseW=1;
+    function readFacing(camera,now) {
+      if(!look || !camera.getWorldDirection) return;
+      camera.getWorldDirection(look);
+      const length=Math.hypot(look.x,look.z);
+      if(length>.001) { rightX=-look.z/length; rightZ=look.x/length; }
+      cosPitch=length;sinPitch=look.y||0;poseAt=now;
+      const q=camera.quaternion;
+      if(q){poseX=q.x;poseY=q.y;poseZ=q.z;poseW=q.w;}
+    }
+    function panBed(b,value,now) {
+      if(!b.p) return;
+      const side=clamp(value,-1,1);
+      if(b.lastPan!==undefined && Math.abs(side-b.lastPan)<=.001) return;
+      b.p.pan.setTargetAtTime(side,now,b.type==='crown' ? .027 : .17);
+      b.lastPan=side;
+    }
+    function turnImage(camera,now) {
+      const q=camera.quaternion;
+      if(!q) return;
+      const same=Math.abs(q.x*poseX+q.y*poseY+q.z*poseZ+q.w*poseW);
+      if(same>.99955 || (same>.9962 && now-poseAt<(ctx.mobile ? .026 : .014))) return;
+      // Leaves remain in the tree when the player whips round. Between
+      // slower wind updates, re-aim only the stereo image and live point
+      // sources. A still player pays no extra terrain or synthesis cost.
+      readFacing(camera,now);
+      const focus=leafFocus/(Math.hypot(leafX,leafZ)+.05);
+      const pan=.96*focus*(leafX*rightX+leafZ*rightZ);
+      for(const b of beds) if(b.type==='crown') panBed(b,pan+b.side*b.balance*(1-.61*leafFocus),now);
+      for(const v of voices) if(!v.local && now<v.start+v.length+.2) locate(v,now,false);
+    }
     function updateBeds(now, t, speed) {
       const x = positionX, z = positionZ, gust = gustAt(x,z,t);
       const pace = smooth(speed / 4.3);
@@ -1078,11 +1212,7 @@
           b.level.gain.setTargetAtTime(v,now,slew);
           b.lastGain=v;
         }
-        const side=clamp(pan+b.side*spread,-1,1);
-        if(b.p && (b.lastPan===undefined || Math.abs(side-b.lastPan)>.001)) {
-          b.p.pan.setTargetAtTime(side,now,b.type==='crown' ? .027 : .17);
-          b.lastPan=side;
-        }
+        panBed(b,pan+b.side*spread,now);
       }
       // Fixed emitters need no extra automation while the listener is still.
       const moved=!ear || Math.abs(positionX-ear.x)+Math.abs(positionY-ear.y)+Math.abs(positionZ-ear.z)>.002 ||
@@ -1097,9 +1227,14 @@
         else if(!v.local && (moved || v.flyX || v.flyZ || Math.abs(v.lastRate-v.rate)>.000001)) locate(v,now,false);
       }
     }
+    function halt(source) {
+      // Some old Web Audio implementations reject stop on an already
+      // closed device. The owner must still disconnect the rest of the graph.
+      try { source.stop(); } catch (_) {}
+    }
     function stopDragon() {
       if(!dragon) return;
-      dragon.source.stop(); dragon.source.disconnect(); dragon.level.disconnect();
+      halt(dragon.source); dragon.source.disconnect(); dragon.level.disconnect();
       releaseDirection(dragon.pan);
       dragon=null;
     }
@@ -1144,6 +1279,27 @@
     // voice and pitch; the listener can walk past it or interrupt a phrase.
     const habitatSeed = derive(seed,'habitat');
     let caller,quietPatch;
+    // A caller can also hear a walker *between* its short phrases. Keep
+    // only a few seconds of footprints, not an ever-growing map of the
+    // meadow. Turning the camera or teleporting never draws a disturbance.
+    const trail=new Float64Array(32*4);
+    let trailHead=0,trailLength=0,trailX=NaN,trailZ=NaN,trailTime=-Infinity;
+    function clearTrail() { trailHead=trailLength=0; trailX=trailZ=NaN; trailTime=-Infinity; }
+    function footTrail(now,x,z,speed,crouch) {
+      if(speed<.16 || (now-trailTime<1.2 && (x-trailX)**2+(z-trailZ)**2<.83*.83)) return;
+      trailTime=now;
+      const p=trailHead*4, haste=smooth((speed-.65)/3.7);
+      const radius=crouch ? .79 : 1.35+.79*haste;
+      trail[p]=trailX=x; trail[p+1]=trailZ=z;
+      trail[p+2]=radius*radius;trail[p+3]=now+(crouch?3.2:4.7+1.4*haste);
+      trailHead=(trailHead+1)&31;trailLength=Math.min(32,trailLength+1);
+    }
+    function disturbed(x,z,now) {
+      for(let p=0,end=trailLength*4;p<end;p+=4) {
+        if(trail[p+3]>now && (x-trail[p])**2+(z-trail[p+1])**2<trail[p+2]) return true;
+      }
+      return false;
+    }
     function findCaller(now) {
       const scale=9.8, cx=Math.floor(positionX/scale), cz=Math.floor(positionZ/scale);
       let best, weight=0;
@@ -1151,7 +1307,7 @@
         const local=rng((Math.imul(x,73856093)^Math.imul(z,19349663)^habitatSeed)||81);
         const px=(x+.09+.82*local())*scale, pz=(z+.09+.82*local())*scale;
         const distance=Math.hypot(px-positionX,pz-positionZ);
-        if(distance<2.1||distance>14.3) continue;
+        if(distance<2.1||distance>14.3||disturbed(px,pz,now)) continue;
         if(quietPatch && now<quietPatch.until && px===quietPatch.x && pz===quietPatch.z) continue;
         const w=smooth((15-distance)/8.6)*(1-.79*smooth(forestAt(px,pz)));
         if(insects() * (weight+=w) < w) {
@@ -1161,11 +1317,24 @@
       }
       return best;
     }
+    let lastFauna=-Infinity;
     function fauna(now,t,speed) {
+      // Sound keeps time while the GPU is busy. A blocked frame is not
+      // a cue for a bird, bee, grasshopper and branch to start in unison.
+      // Drop missed one-shots; let overdue layers re-enter separately.
+      if(lastFauna>-Infinity && now-lastFauna>.81) {
+        if(nextBrush<=now) nextBrush=now+rustles.range(.046,.22);
+        if(nextChirp<=now) nextChirp=now+insects.range(.29,.83);
+        if(nextBird<=now) nextBird=now+birds.range(.91,2.02);
+        if(nextSong<=now) nextSong=now+insects.range(2.07,3.37);
+        if(nextWing<=now) nextWing=now+wings.range(3.43,6.17);
+      }
+      lastFauna=now;
       const disturbance = smooth(speed/4.5);
       if (now >= nextChirp) {
         const d=caller && Math.hypot(caller.x-positionX,caller.z-positionZ);
-        if (!caller || caller.repeats<1 || d>14 || d<2+.7*disturbance) caller=findCaller(now);
+        if (!caller || caller.repeats<1 || d>14 || d<2+.7*disturbance ||
+            disturbed(caller.x,caller.z,now)) caller=findCaller(now);
         if (caller && (woods<.65 || insects()<.28)) {
           const b=sample(caller.kind===0 ? 'chirp' : 'scrape',caller.timbre);
           const vol=caller.level*(1-.78*woods)*(1-.18*disturbance);
@@ -1227,6 +1396,7 @@
     function update(dt, t) {
       lastClock=t;
       if (!ac || !awake || !visible()) return;
+      if(ac.state==='closed') { teardown();return; }
       const now = ac.currentTime, player = ctx.player || {}, camera = ctx.camera || defaultCamera;
       const p = camera.position || defaultCamera.position;
       if(!Number.isFinite(p.x) || !Number.isFinite(p.z)) return;
@@ -1247,8 +1417,9 @@
           else v.lastTime=-Infinity;
         }
         nextZone=nextBed=nextFlight=now; caller=quietPatch=null;
-        measuredSpeed=0; lastStep=-100;
+        measuredSpeed=0; lastStep=-100; clearTrail();
       }
+      if(walking) footTrail(now,positionX,positionZ,speed,player.crouching);
       if(now>=nextZone) {
         const list=world.MeadowTreePositions||null;
         if(now>=refreshZone || list!==trees || (list && list.length!==treeCount) ||
@@ -1259,17 +1430,12 @@
         nextZone=now+.172;
       }
       if (now >= nextBed) {
-        if (look && camera.getWorldDirection) {
-          camera.getWorldDirection(look);
-          const length = Math.hypot(look.x,look.z);
-          if (length>.001) { rightX=-look.z/length; rightZ=look.x/length; }
-          cosPitch=length; sinPitch=look.y||0;
-        }
+        readFacing(camera,now);
         advanceZone(now);
         updateBeds(now, Number.isFinite(t) ? t : now,speed);
         fauna(now,Number.isFinite(t) ? t : now,speed);
         nextBed=now+.042;
-      }
+      } else if(look && camera.getWorldDirection) turnImage(camera,now);
       // A nearby flier can cross the listener much faster than the wind
       // changes. Follow it more closely without rebuilding the other beds.
       if(now>=nextFlight && (dragon || (ctx.dragonfly && ctx.dragonfly.active))) {
@@ -1335,9 +1501,9 @@
     }
 
     function stopTransientSounds() {
-      for(const v of voices) { v.src.stop(); stopVoice(v); }
+      for(const v of voices) { halt(v.src); stopVoice(v); }
       stopDragon();
-      caller=quietPatch=null;
+      caller=quietPatch=null;clearTrail();
       lastStep=-100; lastPhase=NaN; stepPhase=0; nextStep=.48;
     }
     // A tab or a decoded panorama can become visible in the gap between
@@ -1350,6 +1516,7 @@
     }
     function sync() {
       if(!ac || disposed || !hasStarted) return;
+      if(ac.state==='closed') { teardown();return; }
       clearTimeout(suspendTimer);
       suspendTimer=0;
       const now=ac.currentTime, on=visible();
@@ -1395,6 +1562,9 @@
       const Constructor=world.AudioContext || world.webkitAudioContext;
       if(!Constructor) return false;
       try {
+        // A device can disappear while the page is in the background. A
+        // closed native context cannot resume: rebuild only on this gesture.
+        if(ac?.state==='closed') teardown();
         if(!ac) {
           try { ac=new Constructor({latencyHint:'interactive'}); } catch (_) { ac=new Constructor(); }
         }
@@ -1435,7 +1605,7 @@
       cancelWork();
       tasks.length=0;
       for(const key of Object.keys(raw)) delete raw[key];
-      clearTimeout(suspendTimer);
+      clearTimeout(suspendTimer);suspendTimer=0;
       if(hasStarted && typeof document!=='undefined') document.removeEventListener('visibilitychange',visibility);
       stopTransientSounds();
       for(const p of directions.keys()) {
@@ -1446,8 +1616,12 @@
         p.merger.disconnect();
       }
       directions.clear();
+      for(const p of stereoDirections.keys()) p.disconnect();
+      stereoDirections.clear();
+      for(const p of footSides) p?.disconnect();
+      footSides.fill(null);
       for(const b of beds) {
-        b.source.stop(); b.source.disconnect(); b.level.disconnect();
+        halt(b.source); b.source.disconnect(); b.level.disconnect();
         if(b.p) b.p.disconnect();
         if(b.shade) b.shade.disconnect();
       }
@@ -1457,6 +1631,12 @@
       if(ac && ac.state!=='closed') ac.close().catch(()=>{});
       ac=eventBus=reflection=sceneBus=master=null;
       hasStarted=awake=false;
+      // A replacement context starts its clock at zero. Never interpolate
+      // backwards from the last woodland or re-use its camera orientation.
+      lastFauna=lastMix=poseAt=-Infinity;ear=null;
+      prevX=prevZ=lastZoneX=lastZoneZ=NaN;
+      nextBed=nextZone=nextFlight=nextSwarm=0;swell=1;
+      canopy=woods=leafX=leafZ=leafFocus=measuredSpeed=0;leafSpan=4.8;
       if(!disposed) plan();
     }
     function dispose() {

@@ -102,12 +102,23 @@
     const width = 2 ** Math.floor(Math.log2(Math.min(2048,maxTextureSize)));
     const stride = 2048 / width;
     const rgba = new Uint8Array(4 * width * 128);
+    // The distant ring only used RG. Fit the high cirrus layer in BA of
+    // this same texture: no additional texture allocation or sampler.
+    const fibres=weather && weather.fibres ? unpack(weather.fibres,1024*128,1) : null;
+    const signed=v=>v<128?v:v-256;
     for (let i=0; i<width*128; i++) {
       let depth = 0, light = 0;
       for (let j=i*stride; j<(i+1)*stride; j++) {
         depth += raw[j*2]; light += raw[j*2+1];
       }
       rgba[i*4] = depth/stride+.5; rgba[i*4+1] = light/stride+.5;
+      if (fibres) {
+        const t=((i%width)+.5)*1024/width-.5, x=Math.floor(t), f=t-x;
+        const row=Math.floor(i/width)*1024;
+        const q=signed(fibres[row+(x&1023)])*(1.-f)+signed(fibres[row+((x+1)&1023)])*f;
+        rgba[i*4+2]=Math.max(0,q)*(255/127)+.5;
+        rgba[i*4+3]=Math.max(0,-q)*(255/127)+.5;
+      }
     }
     const tex = new T.DataTexture(rgba,width,128,T.RGBAFormat,T.UnsignedByteType);
     tex.wrapS = T.RepeatWrapping;
@@ -273,26 +284,27 @@
     // columns. The guard covers both trilinear support and quantization.
     // The highest possible updraft still maps z=.50 and .75 into slices
     // 8+ and 14+, even when the low-memory volume combines pairs of layers.
-    float lastHeight(vec2 origin, vec2 travel) {
+    vec2 cloudBounds(vec2 origin, vec2 travel) {
       #ifdef NO_DISTANCE_MASK
-        // At the smallest volume resolution the safety mask is deliberately
-        // absent. All eight distance lookups would return zero.
-        return .979;
+        return vec2(0.,.979);
       #else
-      float radius = 3.25 + 16.*max(abs(travel.x),abs(travel.y));
-      vec3 gap = vec3(1.);
+      float radius=(3.25 + 16.*max(abs(travel.x),abs(travel.y)))/255.;
+      float first=1., last=0.;
       for (int j=0; j<8; j++) {
-        vec2 p = origin + travel*((float(j)+.5)*.125);
-        vec3 distanceField = texture2D(uCirrus,p,-10.).gba;
-        gap.x = min(gap.x,distanceField.x);
-        if (j>=4) gap.y = min(gap.y,distanceField.y);
-        if (j>=6) gap.z = min(gap.z,distanceField.z);
+        float start=float(j)*.125;
+        vec2 point=origin+travel*(start+.0625);
+        vec3 bounds=texture2D(uCirrus,point,-10.).gba;
+        // Beyond half/three-quarters height the vertical shear is bounded:
+        // only the mid-or-higher / high layers can contribute. A valid
+        // distance certificate therefore skips *this interval* at either
+        // end of the ray; it makes no assumption about the intervals between.
+        float distance=j<4 ? bounds.x : (j<6 ? bounds.y : bounds.z);
+        if (distance <= radius) {
+          first=min(first,start);
+          last=start+.125;
+        }
       }
-      gap *= 255.;
-      if (gap.x > radius) return 0.;
-      if (gap.y > radius) return .5;
-      if (gap.z > radius) return .75;
-      return .979;
+      return vec2(max(0.,first-.0001),min(.979,last+.0001)) * step(.0001,last);
       #endif
     }
 
@@ -332,17 +344,21 @@
       float extinction = .031 * ds * exp2(1.63 * moisture);
       vec3 p = vec3(base + swirl * .0035, 0.) + delta * (.50 + (seed - .50)*.29);
       vec2 shear = swirl * .0065 + vec2(sin(uTime*.033),cos(uTime*.043)) * .001;
-      float limit = lastHeight(base+swirl*.0035,advance+shear);
-      if (limit == 0.) return vec2(0.);
+      vec2 bounds = cloudBounds(base+swirl*.0035,advance+shear);
+      if (bounds.y == 0.) return vec2(0.);
       delta.xy += shear * slice;
       float l = 0., tr = 1.;
       for (int i=0; i < maxSteps; i++) {
-        if (float(i) >= steps || tr < .015 || p.z > limit) break;
-        vec3 probe = vec3(p.xy, p.z - growth*p.z*(1.-p.z));
-        vec2 s = densityAt(probe);
-        float da = tr * (1. - exp2(-extinction * s.x * s.x));
-        l += da * min(1., s.y / max(.0039,s.x));
-        tr -= da;
+        if (float(i) >= steps || tr < .015 || p.z > bounds.y) break;
+        // The position advances once through the same arithmetic on every
+        // iteration, including certified empty air; do not jump p by N*delta.
+        if (p.z >= bounds.x) {
+          vec3 probe = vec3(p.xy, p.z - growth*p.z*(1.-p.z));
+          vec2 s = densityAt(probe);
+          float da = tr * (1. - exp2(-extinction * s.x * s.x));
+          l += da * min(1., s.y / max(.0039,s.x));
+          tr -= da;
+        }
         p += delta;
       }
       float grain = .090*detail.x-.051*detail.y;
@@ -665,7 +681,17 @@
       vec2 plume = uv + vec2(0.12483*w,0.12726*q + 0.05674*w);
       float n = texture2D(uCirrus, plume * vec2(.71,2.13) + vec2(0.44370,-0.39173+.03*q)).r;
       float f = texture2D(uCirrus, plume * vec2(1.25,4.12) + vec2(-0.21507+.04*w,-0.87944+.081*n)).r;
-      float r = texture2D(uCirrus, plume * vec2(2.78,5.51) + vec2(-0.24756+.15*q,0.07208+.044*n+.07*w)).r;
+      vec2 fineUV=plume * vec2(2.78,5.51) + vec2(-0.24756+.15*q,0.07208+.044*n+.07*w);
+      #ifdef ECONOMY_SKY
+        // At the dry end the resolved f/n strands supply fine grain. In
+        // damp transitions fade back to the original fine-noise field,
+        // keeping a continuous sky and the dry preset's sample budget.
+        float damp=smoothstep(.35,.90,uVapour);
+        float r=.10*q+.26*n+.64*f;
+        if (damp>0.) r=mix(r,texture2D(uCirrus,fineUV).r,damp);
+      #else
+        float r=texture2D(uCirrus,fineUV).r;
+      #endif
       float coarse = smoothstep(.44,.767,.30*q + .37*n + .33*w);
       float fibres = smoothstep(.461,.742,.16*n + .49*f + .35*r);
       float ice = (.37 + .46*coarse) * fibres + .23*coarse;
@@ -676,7 +702,18 @@
       float lift = smoothstep(.138,.438,-d.x) * (1.-smoothstep(.64,.89,-d.x));
       float ribbon = 1.-smoothstep(.012,.076,abs(elevation-.267-.043*(q-.52)));
       float moist = lift * ribbon;
-      return smoothstep(.03,.134,elevation) * (ice*(opacity+.124*moist)+.012*moist);
+      float film=smoothstep(.03,.134,elevation) * (ice*(opacity+.124*moist)+.012*moist);
+      if (elevation>.038 && uVapour<.90) {
+        // Long, bent ice-crystal trails at 5.95 km travel faster than the
+        // low cumulus. The moist upper bank hides these high, thin trails.
+        vec2 point=(cameraPosition.xz-2.45*uWind+d.xz*(5950./(elevation+.025)))/65536.;
+        vec2 address=vec2(point.y,(fract(point.x)*126.+1.)/128.);
+        vec2 wisp=texture2D(uDistant,address).ba;
+        float mist=.28*(wisp.x-wisp.y);
+        float fray=.87+.27*smoothstep(.35,.76,.62*f+.38*r);
+        film+=mist*fray*smoothstep(.038,.145,elevation)*(1.-smoothstep(.35,.90,uVapour));
+      }
+      return clamp(film,0.,.70);
     }
 
     #if defined(CACHED_WEATHER)
@@ -766,10 +803,13 @@
         // Optically thin ice and vapour glow in forward scatter, especially
         // when the eye adapts to a dark overstorey instead of the bright meadow.
         float aureole = pow(max(0.,mu),4.);
-        float mist = cloud.a * (.055 + .91*uVapour);
+        float mist = cloud.a * (.0625 + .9025*uVapour);
         float glimmer = smoothstep(.179,.762,cloud.b / max(cloud.a,.0039));
         vec3 ice = mix(vec3(0.5979,0.5873,0.6621),vec3(0.8675,0.8173,0.8391),glimmer);
         ice += vec3(0.2100,0.1951,0.1546) * aureole;
+        // A shaded bank receives cool blue skylight. Its sunlit turrets
+        // stay more neutral in the humid valley rather than glowing lilac.
+        ice += uVapour * mix(vec3(.0051,.0196,.0271),vec3(-.0134,-.0225,-.0307),glimmer);
         overcast = mist;
         sky = mix(sky,ice,mist);
         sky = mix(sky,solarGlow(sky,spark),1.-.33*mist);
@@ -812,6 +852,11 @@
       float crossSun = (1.-smoothstep(.425,.73,mu))*smoothstep(.28,.479,y);
       float dry = uVapour * max(0.,1.-1.12*overcast);
       sky += dry * (vec3(-0.1592,-0.0914,-0.0031)*crossSun + vec3(-0.0186,-0.0002,0.0310)*smoothstep(.198,.354,y));
+      // In breaks between the high thermals lateral blue Rayleigh scatter
+      // dominates the warm forward lobe, especially higher in the sky.
+      float openPath=dry*smoothstep(.12,.45,y);
+      float sideLight=1.-smoothstep(.30,.75,mu);
+      sky += openPath*(vec3(.0079,.0036,.0079)-vec3(.0618,.0294,.0268)*sideLight);
       sky += uVapour * vec3(0.0475,0.0246,-0.0094) * (1.-smoothstep(.193,.249,y)) * openToSun;
       sky += (noise - .5) / 410.;
       gl_FragColor = vec4(pow(max(vec3(.055),sky + .055) / 1.055, vec3(2.4)), 1.);
@@ -951,7 +996,7 @@
         const c = sample(upper.image.data,512,4,x,z,0,i);
         high += c*c;
       }
-      const mist = (1-Math.pow(2,-1.04*high/sun.y))*(.055+.91*uniforms.uVapour.value);
+      const mist = (1-Math.pow(2,-1.04*high/sun.y))*(.0625+.9025*uniforms.uVapour.value);
       return Math.min(1,trans)*(1-.33*mist);
     }
 
@@ -981,6 +1026,10 @@
     return model;
   }
 
+  // Offline checks use the actual decoder and shader without exposing
+  // test internals on the game's public browser API.
+  if (typeof module === 'object' && module.exports && typeof document === 'undefined')
+    module.exports = { medium, cirrus, exposureMeter, mediumShader };
   window.MeadowSky = {
     build, getCloudPattern,
     sunTransmittance: () => active ? active.sunTransmittance() : 1

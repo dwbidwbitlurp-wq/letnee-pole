@@ -236,7 +236,7 @@
       brace.pts[4][1]+=.011;
       limb(fork,lower,[-.14,-.035,-.026],.032,.017,4,2);
       limb(lower,tip,[-.066,-.14,.074],.016,.005,3,3);
-      function hedge(a,e,offset,N,size,roll,air){
+      function hedge(a,e,offset,N,size,roll,air,pendant=0,shelf=0,curl=0){
         const branch=limb(a,e,offset,R(.009,.015),.0035,4,3);
         const dir=unit(minus(e,a));
         const first=sprays.length;
@@ -248,8 +248,35 @@
           const phase=roll+R(-.74,.74);
           const side=add(scaled(H,cos(phase)),n,sin(phase));
           const l=R(.58,1.02)*size;
-          sprays.push({p,dir:sprig,side,l,width:l*R(.72,.93),tone:R(.75,1.23),
-            kind:2,seed:R(),atlas:floor(R(0,8))});
+          const shoot={p,dir:sprig,side,l,width:l*R(.72,.93),tone:R(.75,1.23),
+            kind:2,seed:R(),atlas:floor(R(0,8))};
+          // On the exposed edge, long current-year shoots carry spaced,
+          // pendant blades. Orient their cross axis with gravity and keep a
+          // small inherited roll; never rotate a leaf toward the observer.
+          if(curl&(1<<i)){
+            // A short, curled extension above the opening where the main
+            // fork changes direction. Its leaves stay close to the elbow.
+            shoot.l*=.49;shoot.width*=.48;
+          }
+          if(shelf&(1<<i)){
+            // At the outer side of the lower limb, the extension makes a
+            // nearly horizontal shelf to seek light through the clearing.
+            const aim=unit([.9*sprig[0]-.084, .55*sprig[1]-.01, .93*sprig[2]+.07]);
+            shoot.dir=aim;
+            shoot.side=unit(add(shoot.side,aim,-dot(aim,shoot.side)));
+            shoot.l*=.92;
+          }
+          if(pendant&(1<<i)){
+            shoot.l*=(shelf&(1<<i)) ? .96 : 1.123;
+            const aim=shoot.dir;
+            const down=scaled(Y,-1);
+            const drop=unit(add(down,aim,-dot(down,aim)));
+            const twist=.25*(shoot.seed-.5);
+            shoot.side=add(scaled(drop,cos(twist)),cross(aim,drop),sin(twist));
+            shoot.width=l*(.74+.18*shoot.seed);
+            shoot.atlas=10;
+          }
+          sprays.push(shoot);
         }
         tufts.push({base:a,center:e,dir,r:size,tone:1,kind:2,first,count:N,seed:R()});
       }
@@ -258,26 +285,26 @@
       hedge(fork,[-2.002,3.035,4.693],[.061,-.03,.024],6,.82,.16,.9);
       hedge(fork,[-1.956,3.664,4.87],[.05,.05,-.06],5,0.69,.50,.72);
       hedge(fork,[-1.646,3.439,4.765],[.06,-.07,.04],5,0.83,.06,1.1);
-      hedge(lower,[-2.365,3.132,5.087],[-.06,.02,.08],4,0.6,-.51,1.05);
-      hedge(lower,[-2.65,3.149,4.966],[-.061,-.08,-.09],3,0.51,.45,.91);
+      hedge(lower,[-2.365,3.132,5.087],[-.06,.02,.08],4,0.6,-.51,1.05,9,15);
+      hedge(lower,[-2.65,3.149,4.966],[-.061,-.08,-.09],3,0.51,.45,.91,2,7);
       hedge(lower,[-2.521,3.449,5.003],[-.04,.05,-.1],4,0.69,.32,1.24);
-      hedge(tip,[-2.745,2.966,5],[-.021,.04,.01],3,0.44,.1,.77);
+      hedge(tip,[-2.745,2.966,5],[-.021,.04,.01],3,0.44,.1,.77,1,1);
       hedge(tip,[-2.52,2.973,5.11],[-.034,-.04,.02],3,0.48,-.2,1.15);
       hedge(upper,[-2.697,3.847,4.901],[-.054,.04,-.11],3,0.56,.09,.75);
       hedge(upper,[-2.394,3.685,4.982],[.08,.021,.06],3,0.66,.27,.87);
       hedge(upper,[-1.972,4.079,4.878],[.04,-.08,.04],5,0.71,.11,.73);
       hedge(upper,[-2.77,4.055,4.939],[.04,.08,-.04],3,0.58,.02,.73);
-      hedge(top,[-2.697,4.356,5.647],[-.09,.12,-.1],3,0.47,-.13,.56);
-      hedge(top,[-2.525,4.326,5.452],[.02,-.03,.06],3,0.51,.47,.77);
+      hedge(top,[-2.697,4.356,5.647],[-.09,.12,-.1],3,0.47,-.13,.56,7);
+      hedge(top,[-2.525,4.326,5.452],[.02,-.03,.06],3,0.51,.47,.77,3);
       hedge(top,[-2.712,4.216,5.198],[-.08,.068,-.04],2,0.42,.4,.7);
 
       hedge(lower,[-2.32,3.358,5.011],[.07,-.04,.015],4,0.62,.44,1.02);
       hedge(fork,[-2.23,3.01,4.59],[-.06,.04,.021],6,.61,.8,.58);
       hedge(upper,[-2.589,4.025,5.03],[.01,-.03,.04],3,0.59,-.15,.84);
-      hedge(top,[-2.552,4.34,5.565],[-.01,.04,.02],3,0.52,.62,.56);
+      hedge(top,[-2.552,4.34,5.565],[-.01,.04,.02],3,0.52,.62,.56,3);
 
       hedge(lower,[-2.485,3.566,4.933],[.042,.024,-.027],3,.57,-.19,.67);
-      hedge(upper,[-2.722,3.607,4.802],[.077,-.02,.054],2,.58,.21,.23);
+      hedge(upper,[-2.722,3.607,4.802],[.077,-.02,.054],2,.58,.21,.23,0,0,2);
       // A final fork tips back toward the opening. Widely spaced opposite
       // blades pick out the light against the underside of the older growth.
       const nib=[-2.067,4.194,5.097],ray=[-2.042,4.441,4.911];
@@ -419,6 +446,30 @@
         last=joint;
       }
       lamina(last,R(-.28,.25),R(.157,.217),R(-.32,.19),.05);
+      return {twig,leaves};
+    }
+    if(variant===10) {
+      // A hanging hornbeam extension: alternating short petioles grow from
+      // discrete nodes. Their fully expanded blades droop under their own
+      // weight while successive leaves show different faces to the light.
+      let prev=[0,0,0];
+      const levels=[.115,.257,.398,.58,.735,.86];
+      for(let j=0;j<levels.length;j++){
+        const f=levels[j], node=[.107*f*f,f,-.021*sin(4*f)];
+        const sign=j%2?1:-1;
+        const outward=.05+.043*(1.-f);
+        const pet=[node[0]+.043+f*.018,node[1]+.034,node[2]+sign*outward];
+        twig.push({p:prev,q:node,r:.0118-.0078*f,s:.0108-.0079*f},
+          {p:node,q:pet,r:.0052-.0019*f,s:.0024});
+        const axial=unit([.78-.28*f,.24+f*.52,sign*(.39+.32*sin(j*1.71))]);
+        const across=unit(cross(axial,Z)), lift=unit(cross(across,axial));
+        const roll=R(-.68,.74)+.25*sign;
+        const len=(.34-.094*f)*R(.85,1.16);
+        const width=len*R(.47,.63);
+        leaves.push({p:pet,dir:scaled(axial,len),side:scaled(add(scaled(across,cos(roll)),lift,sin(roll)),width),
+          tone:R(.94,1.16),curl:R(-.19,-.048),tilt:R(-.13,.16),phase:R()});
+        prev=node;
+      }
       return {twig,leaves};
     }
     if(variant===9){
@@ -643,6 +694,34 @@
           floor(west(0,16)),west(.88,1.34),west(-PI,PI),west(.74,1.04),west());
       }
     }
+    // An advancing grove at the western margin has a few older standards
+    // above several low coppices. Its crowns overlap in depth; the meadow
+    // stays open in front of it. Add after the established forest has seeded
+    // its understorey, so no distant trees change with this planting.
+    for(const tree of [
+      [-78.4,-70.8,20.55,0,.99,-.48,.96],[-86.3,-78.2,16.9,3,.94,1.44,.99],
+      [-70.1,-74.7,13.75,2,.96,.91,.93],[-76.2,-85.7,19.56,6,.88,-1.03,1.08],
+      [-83.3,-89.6,13.47,2,.87,.82,1.0],[-60.7,-79.2,17.63,2,.89,2.1,1.07],
+      [-56.7,-83.9,14.41,7,.97,2.74,.94],[-63.5,-93.5,17.31,4,.86,-.76,.97],
+      [-52.6,-95.7,16.18,7,.92,.78,1.04],[-47.7,-91.8,11.02,1,.94,-1.17,.92],
+      [-43.3,-104.6,16.28,3,.91,1.83,.96],[-37.8,-106.5,13.34,2,1.03,.22,1.07],
+      [-32.2,-111.1,12.12,4,.89,-.61,1.01],[-42.1,-117.8,17.77,0,.94,1.32,.93],
+      [-73.6,-69.3,5.27,5,1.17,1.46,.81],[-67.6,-71.7,6.51,2,1.21,.95,.94],
+      [-57.3,-78.1,4.84,4,.95,-.35,.93],[-48.6,-88.4,6.12,6,1.1,1.76,.90],
+      [-38.4,-99.2,5.67,1,1.09,-2.16,.93],[-25.8,-117.2,6.47,4,1.23,.73,.97]
+    ]){
+      // These standard trees have direct, unbroken access to the open sky;
+      // by contrast the suckers are screened by their parents.
+      tree[6]*=tree[2]>10?1.53:1.08;
+      put(...tree);
+    }
+    const verge=rand(83072);
+    for(let i=0;i<38;i++){
+      const t=verge(),h=verge(3.2,9.3),thicket=sin(t*16.1+.8)*2.1;
+      const x=-86.4+59*t+verge(-5.6,4.4);
+      const z=-70.2-52.8*t+verge(-9.1,2.4)+thicket;
+      put(x,z,h,floor(verge(0,16)),verge(1.05,1.42),verge(-PI,PI),verge(.71,1.15),verge());
+    }
     return {all,active,blocks,shade};
   }
 
@@ -790,6 +869,12 @@
       outColor+=(outColor-vec3(.003,.0067,.009))*vGlade.w*.59;
       outColor=max(outColor,vec3(.0005,.0011,.0003));
       outColor+=vGlade.y*vec3(.0048,.0087,-.00023);
+      // A fully sun-exposed margin shows broad, softly lit leaf masses.
+      // Average unresolved sun flecks without filling the holes in the crown.
+      float openStand=smoothstep(1.19,1.49,vTint.g)*(1.-smoothstep(174.,254.,vLOD.y));
+      float middle=smoothstep(.0012,.022,outColor.g)*(1.-smoothstep(.036,.073,outColor.g));
+      float fleck=smoothstep(.042,.106,outColor.g);
+      outColor*=vec3(1.)+openStand*(vec3(.31,.33,.23)*middle-vec3(.36,.379,.32)*fleck);
     `+COVERAGE_END;
   function buildForest(ctx) {
     const {THREE:T,scene,camera,terrain}=ctx;
@@ -835,7 +920,7 @@
     const clock={value:0}, shared={uCloud:{value:haze},uTime:clock,uRadii:{value:radii},uSun:{value:sun},uEye:{value:camera.position}};
     function uniforms(slot,light=false) {
       const items=light?[T.UniformsLib.fog,T.UniformsLib.lights]:[T.UniformsLib.fog];
-      return Object.assign(T.UniformsUtils.merge(items),shared,{uMap:{value:maps[slot]}});
+      return Object.assign(T.UniformsUtils.merge(items),shared,{uMap:{value:maps[slot]}},slot==='spray'?{uTerminal:{value:maps.terminal}}:{});
     }
     const plane=new T.PlaneGeometry(1,1);
     const coverage=!!ctx.renderer.getContext().getContextAttributes()?.antialias;
@@ -1017,7 +1102,7 @@
     }
     return geo;
   }
-  function crownGeometry(T,keep,shape,cache,coarse){
+  function crownGeometry(T,keep,shape,cache,coarse,localLight=false){
     const w=meshWriter(T,keep,true,!coarse);
     const members=coarse?shape.tufts:shape.sprays;
     for(let j=0;j<members.length;j++){
@@ -1031,12 +1116,33 @@
       }
       function sheet(c,wide,tall,frame,orig,weight){
         const normal=unit(cross(wide,tall));
-        const count=coarse?4:8;
-        const u=(frame%count)/count,v=(3-floor(frame/count))*.25;
+        const terminal=!coarse&&frame>=32;
+        const count=coarse||terminal?4:8;
+        const u=terminal?2.+(frame-32)*.25:(frame%count)/count;
+        const v=terminal?0:(3-floor(frame/count))*.25;
         for(let k=0;k<4;k++){
           const x=k===0||k===3?0:1,y=k<2?0:1;
           const p=add(add(c,wide,x-.5),tall,y-.5);
-          const ix=w.vertex(p,normal,u+x/count,v+y*.25,sky,y*weight,s.tone,s.stagger??s.seed,vis,orig,s.side);
+          let open=sky,solar=vis;
+          if(localLight&&s.count>1){
+            // Preserve shade pockets on an economical bough card by assigning
+            // each corner the measured lighting of the shoots closest to it,
+            // not the uniform mean for the entire clump. Same GPU attributes.
+            const response=[0,0,0,0];
+            let ambient=0,ws=0;
+            const inv=1/max(.001,s.r*s.r);
+            for(let j=s.first;j<s.first+s.count;j++){
+              const child=shape.sprays[j],d=child.dir,len=child.l*.58;
+              const dx=child.p[0]+d[0]*len-p[0],dy=child.p[1]+d[1]*len-p[1],dz=child.p[2]+d[2]*len-p[2];
+              const near=1/(.049+(dx*dx+dy*dy+dz*dz)*inv),wt=near*near*near;
+              ws+=wt;ambient+=wt*cache[j*5];
+              for(let r=0;r<4;r++)response[r]+=wt*cache[j*5+r+1];
+            }
+            const norm=1/(255*ws);
+            open=lerp(sky,ambient*norm,.86);
+            solar=response.map((v,r)=>lerp(vis[r],v*norm,.86));
+          }
+          const ix=w.vertex(p,normal,u+x/count,v+y*(terminal?1:.25),open,y*weight,s.tone,s.stagger??s.seed,solar,orig,s.side);
           if(k===3) w.quad(ix-3,ix-2,ix-1,ix);
         }
       }
@@ -1052,7 +1158,7 @@
         }
       } else {
         sheet(add(s.p,s.dir,.498*s.l),scaled(s.side,s.width*1.119),scaled(s.dir,s.l*1.064),
-          shape.type+8*(s.atlas%4),s.p,1);
+          s.atlas>=8?32+s.atlas-8:shape.type+8*(s.atlas%4),s.p,1);
       }
     }
     return w.close();
@@ -1167,13 +1273,16 @@
         const p=add(add(add(lf.p,lf.dir,y),lf.side,x*.92),n,(fold+roll+bend+crinkle)*billow);
         const normal=unit(add(add(n,rx,-Math.sign(x)*tension-lf.tilt*1.4*t),
           ry,-lf.curl*t*3.15-lf.tilt*x-.05*cos(8.42*y+specimen)*x));
-        const idx=w.vertex(p,normal,(type+u)*.125,(3-row+v)*.25,v,x,lf.tone,lf.phase);
+        const idx=w.vertex(p,normal,(type+u)*.125,(3-row+v)*.25,v,x,lf.tone,lf.phase+(variant===10?2:0));
         if(k>0&&m>0)w.quad(idx-cols-2,idx-cols-1,idx,idx-1);
       }
     }
     return w.close();
   }
   const V_FOLIAGE=`
+    #ifdef SHORT_RANGE
+      varying float vRelativeDistance;
+    #endif
     attribute vec4 life;
     #if defined(WOOD) && !defined(MID)
       attribute vec4 cambium;
@@ -1230,6 +1339,9 @@
       float tall=length(m[1]);
       float span=clamp(tall,.65,1.17);
       float d=distance(uEye.xz,root.xz);
+      #ifdef SHORT_RANGE
+        vRelativeDistance=d/span;
+      #endif
       float flutter=0.;
       float phase=0.;
       float treeY=position.y;
@@ -1237,7 +1349,10 @@
       #ifdef SPRAY
         // Upper and lower halves contain mature and coppice shoots. Switch
         // by the rooted tree's mature size, not the observer distance.
-        vUV.y=.5*(uv.y+step(0.651,tall));
+        // The hornbeam's three widely spaced terminal shapes have their
+        // own small strip. Reuse the current draw call and tangent frame.
+        if(uv.x>1.5)vUV=vec2(uv.x-2.,2.+uv.y);
+        else vUV.y=.5*(uv.y+step(0.651,tall));
       #endif
       vTint=instanceColor;
       #ifdef MICRO
@@ -1246,7 +1361,7 @@
         vLight=vec4(instanceColor.xy,life.w,life.x);
         vLOD=vec2(focusTransition(root),1.);
         float bend=life.w<0.?0.:smoothstep(.1,1.,life.x);
-        phase=life.w*6.2832;
+        phase=fract(life.w)*6.2832;
         float f=sin(phase+uTime*3.68+wp.x*1.57)+.64*sin(phase*3.4+uTime*5.87+wp.z*.92);
         flutter=position.y*.0086;
         float wobble=sin(wp.x*1.39+phase*2.7-uTime*4.86);
@@ -1298,7 +1413,7 @@
             vS=normalize(m*leafAxis);
 
             float roll=.067*sin(uTime*2.39+phase+wp.x*.81-wp.z*.33);
-            if(tall<.651) {
+            if(tall<.651&&uv.x<1.5) {
               vec3 from=position-sprigBase;
               vec3 bent=vec3(from.x,from.y*1.04-.102*life.y*life.y,from.z);
               wp+=m*(bent-from);
@@ -1352,6 +1467,9 @@
     }`;
   const F_SHADOW=`
     uniform sampler2D uMap;
+    #ifdef SPRAY
+      uniform sampler2D uTerminal;
+    #endif
     varying vec2 vUV;
     varying vec4 vLight;
     varying vec2 vLOD;
@@ -1362,14 +1480,23 @@
         #ifdef MICRO
           if(vLight.z>=0.&&texture2D(uMap,vUV).a<.45)discard;
         #else
-          if(texture2D(uMap,vUV).a<.42)discard;
+          #ifdef SPRAY
+            float alpha=vUV.y>1.5?texture2D(uTerminal,vec2(vUV.x,vUV.y-2.)).a:texture2D(uMap,vUV).a;
+            if(alpha<.42)discard;
+          #else
+            if(texture2D(uMap,vUV).a<.42)discard;
+          #endif
         #endif
       #endif
       if(vLOD.x>.5||vLOD.y<=.5)discard;
       gl_FragColor=packDepthToRGBA(gl_FragCoord.z);
     }`;
   const F_FOLIAGE=COMMON_FS+`
+    #ifdef SHORT_RANGE
+      varying float vRelativeDistance;
+    #endif
     #ifdef SPRAY
+      uniform sampler2D uTerminal;
       varying vec3 vS;
     #endif
     varying vec3 vN;
@@ -1444,7 +1571,7 @@
           stem=vLight.z<0.;
         #endif
         #ifdef SPRAY
-          vec4 stamp=texture2D(uMap,vUV,0.29);
+          vec4 stamp=vUV.y>1.5?texture2D(uTerminal,vec2(vUV.x,vUV.y-2.),.29):texture2D(uMap,vUV,.29);
           float broadside=abs(dot(normalize(vN),normalize(cameraPosition-vGround)));
           float oblique=1.-smoothstep(.056,.427,broadside);
         #else
@@ -1469,7 +1596,7 @@
             #ifdef BUNCH
               vec2 tip=fract(vUV*4.);
             #else
-              vec2 tip=fract(vUV*8.);
+              vec2 tip=vUV.y>1.5?vec2(fract(4.*vUV.x),vUV.y-2.):fract(vUV*8.);
             #endif
             vec2 r=tip-vec2(.5,.41);
             float limb=clamp(.19*tip.y+1.79*dot(r,r)+.061*stamp.g,0.,.682);
@@ -1555,9 +1682,14 @@
           // the vessel network blocks the penetrating, yellow-green light.
           vec3 tissue=stamp.rgb/max(stamp.a,.015);
           vis=fineTransmittance(vis);
+          float tender=step(1.5,phase);
+          phase-=2.*tender;
           float chl=tissue.r;
           float vein=clamp(tissue.g,0.,1.);
           float age=smoothstep(.12,.79,chl);
+          // Current-year extensions carry thinner, less pigmented blades.
+          // Their veins still shadow the membrane; shaded leaves emit no light.
+          age*=1.-(.56+.26*phase)*tender;
           float raised=tissue.b;
           vec3 px=dFdx(vGround),py=dFdy(vGround);
           vec3 tx=cross(py,n),ty=cross(n,px);
@@ -1572,6 +1704,8 @@
           coat*=vTint*(.89+.137*phase+.046*vLight.w);
           vec3 through=mix(vec3(.203,.31,.033),vec3(.024,.068,.005),age);
           through*=vTint*max(.214,1.-1.61*vein)*(.80+.38*raised);
+          through*=mix(vec3(1.),vec3(1.18,1.055,1.09),tender);
+          coat*=mix(vec3(1.),vec3(1.10,1.,1.04),tender);
           float margin=1.-smoothstep(.43,.91,stamp.a);
           if(stem){
             coat=vec3(.143,.099,.037);
@@ -1597,12 +1731,18 @@
           vec3 coat=mix(vec3(.185,.241,.043),vec3(.067,.12,.021),age);
           coat*=vTint*(1.+.23*tissue.g);
           float energy=clamp(.24*vis+.76*baked,0.,1.);
-          float incident=max(0.,lam)+max(0.,-lam)*(.54+.24*forward);
+          // Channels encode concentration and rib thickness, not diffuse RGB.
+          // Grazing light travels further through tissue. An exposed thin
+          // blade lights up from behind; a vein or an overlapped blade does not.
+          float back=max(0.,-lam);
+          float mass=mix(.92,.57,age)*(1.-.61*clamp(tissue.g,0.,1.));
+          float incident=max(0.,lam)+back*(.47+.31*forward)*mass;
           float direct=energy*(.31+.69*energy);
           float ambient=.006+.161*sky*sky;
           float highlight=pow(max(0.,dot(n,normalize(eye+uSun))),18.);
           vec3 gild=vec3(.96,.95,.763)*(.38+.49*sheen)*highlight;
           outColor=coat*(vec3(.81,.98,.89)*ambient+vec3(1.,1.,.83)*(1.782*direct*incident));
+          outColor+=coat*vec3(.085,.35,.015)*back*direct*mass;
           outColor+=gild*direct;
           outColor+=vec3(.051,.05,.044)*smoothstep(.043,.158,outColor.g);
           outColor*=mix(.53,1.01,smoothstep(.013,.083,outColor.g));
@@ -1620,13 +1760,14 @@
           float ratio=clamp(1.69*prop.b,.26,1.42);
           float angle=dot(blade,uSun);
           float branch=smoothstep(.064,.23,prop.b);
-          vec3 ink=mix(vec3(.114,.077,.034),vec3(.102,.182,.027),branch);
+          float tender=step(1.5,vUV.y)*step(.5,vUV.x);
+          vec3 ink=mix(vec3(.114,.077,.034),mix(vec3(.102,.182,.027),vec3(.145,.213,.035),tender),branch);
           vec3 leaf=ink*vTint*ratio;
           float p=clamp(baked,0.,1.);
           float nearMix=1.-smoothstep(6.7,18.,distance(vGround,cameraPosition));
           float direct=mix(p,vis,nearMix*.76);
           direct*=.065+.935*direct;
-          float light=max(0.,angle)+max(0.,-angle)*branch*(.41+.34*forward);
+          float light=max(0.,angle)+max(0.,-angle)*branch*(.41+.34*forward+.25*tender);
           float gloss=pow(max(0.,dot(blade,normalize(eye+uSun))),18.);
           float wet=pow(max(0.,1.-dot(eye,blade)),2.);
           
@@ -1650,6 +1791,10 @@
             outColor*=.73+.27*smoothstep(.18,.84,stamp.a);
             outColor+=vec3(.009,.007,.018)*smoothstep(.033,.172,outColor.g);
             outColor+=vec3(.00053,.00092,.00073)*(1.-sky);
+            // Secondary green light from neighbouring foliage fills sheltered
+            // leaves at the wood edge; open highlights and deep occlusion stay put.
+            float fill=sky*(1.-.56*direct)*smoothstep(.0008,.022,outColor.g)*(1.-smoothstep(.065,.19,outColor.g));
+            outColor+=vec3(.0051,.0093,.0021)*fill;
           }
         #else
           // The coarser boughs already contain per-leaf occlusion and glints.
@@ -1674,6 +1819,24 @@
             outColor+=vec3(.003,.006,.0037)*sky*(.44+.56*crownHeight);
             outColor+=vec3(.0112,.0179,.0046)*crownHeight*sky*(.54+.42*vis);
             outColor+=vec3(.00065,.0016,.00071)*(.91-.61*sky);
+            float filled=(.42+.58*sky)*(1.-.4*vis)*smoothstep(.0006,.02,outColor.g)*(1.-smoothstep(.069,.20,outColor.g));
+            outColor+=vec3(.0063,.0109,.0023)*filled;
+            #ifdef SHORT_RANGE
+              // On economy devices this layer takes over at half the usual
+              // distance. There the observer still sees shaded recesses of
+              // individual branches, not a fully diffuse distant crown.
+              float nearBough=1.-smoothstep(28.,38.,vRelativeDistance);
+              float relief=.20+.40*smoothstep(.0008,.074,outColor.g)+.12*smoothstep(.061,.26,outColor.g);
+              // Dark low old growth and sunwashed high-growth sprays have
+              // different radiance. Recover the diffuse side of the crown
+              // without lifting the recesses next to the forest floor.
+              float upper=smoothstep(.55,.89,vLight.w)*(1.-smoothstep(.60,1.05,vTint.g));
+              float bright=smoothstep(.61,1.2,vTint.g)*(1.-smoothstep(.68,.92,vLight.w));
+              float band=smoothstep(.002,.032,outColor.g)*(1.-smoothstep(.09,.31,outColor.g));
+              relief+=.32*upper*(.38+.62*band);
+              nearBough=clamp(nearBough+bright*.30,0.,1.);
+              outColor*=mix(vec3(1.),relief*mix(vec3(1.),vec3(.895,.969,.77),bright*band),nearBough);
+            #endif
           #endif
         #endif
       #endif
@@ -1770,6 +1933,29 @@
     return {uniforms,use:true,register,refresh,extent};
   }
 
+  // Keep the original probe ordering. Consecutive sockets grow on the
+  // same bough, so a modest number of conservative boxes is sufficient.
+  const SHOOT_BLOCK=24;
+  function shootBoxes(shoots){
+    const bounds=new Float64Array(6*Math.ceil(shoots.length/SHOOT_BLOCK));
+    for(let i=0;i<shoots.length;i+=SHOOT_BLOCK){
+      const o=6*i/SHOOT_BLOCK,p=shoots[i].p;
+      for(let j=0;j<3;j++)bounds[o+j]=bounds[o+j+3]=p[j];
+      for(let k=i+1;k<min(i+SHOOT_BLOCK,shoots.length);k++){
+        const v=shoots[k].p;
+        for(let j=0;j<3;j++){
+          if(v[j]<bounds[o+j])bounds[o+j]=v[j];
+          if(v[j]>bounds[o+j+3])bounds[o+j+3]=v[j];
+        }
+      }
+    }
+    return bounds;
+  }
+  function nearShootBox(b,o,x,y,z,w2,h2,limit2){
+    const a=max(b[o]-x,0,x-b[o+3]),c=max(b[o+2]-z,0,z-b[o+5]);
+    const v=max(b[o+1]-y,0,y-b[o+4]);
+    return (a*a+c*c)*w2+v*v*h2<=limit2+1.e-7;
+  }
   function nearForest(env) {
     const {ctx,T,low,radii,maps,getMap,container,keep,uniforms,atlas,data,coverage}=env;
     const light=closeLight(ctx,T,keep,low);
@@ -1788,6 +1974,7 @@
     }
     for(const slot of ['bunch','bark'])maps[slot]=getMap(slot);
     maps.spray=getMap('leaflets');
+    maps.terminal=getMap('terminals');
     maps.leaf=getMap('tissue');
     function surface(slot,defs) {
       const common={side:T.DoubleSide,vertexShader:V_FOLIAGE,extensions:{derivatives:true}};
@@ -1811,7 +1998,7 @@
       return {paint,depth};
     }
     const bark=surface('bark',{WOOD:1}),midbark=surface('bark',{WOOD:1,MID:1});
-    const leaves=surface('leaf',{MICRO:1}),boughs=surface('bunch',{BUNCH:1,MID:1});
+    const leaves=surface('leaf',{MICRO:1}),boughs=surface('bunch',low?{BUNCH:1,MID:1,SHORT_RANGE:1}:{BUNCH:1,MID:1});
     const detail=surface('spray',{SPRAY:1});
     // The additional independent tip normals use a thirteenth attribute.
     // Keep the full geometric blades on constrained devices, omitting only
@@ -1838,7 +2025,7 @@
       const cache=new Uint8Array(shape.sprays.length*5).fill(89);
       cache.set(Uint8Array.from(atob(atlas.visibility[k]),x=>x.charCodeAt(0)).subarray(0,cache.length));
       const info={shape,cache};
-      info.bough=make(crownGeometry(T,keep,shape,cache,true),boughs,280,2);
+      info.bough=make(crownGeometry(T,keep,shape,cache,true,low),boughs,280,2);
       info.trunk=make(woodGeometry(T,keep,shape,true),midbark,280,0);
       models[k]=info;
       return info;
@@ -1855,7 +2042,7 @@
       if(set[key])return set[key];
       const id=set.shape.type+(coppice?8:0);
       if(bladeCache.has(id))return set[key]=bladeCache.get(id);
-      const specimens=coppice?[4,5,6,7]:set.shape.type===0?[0,1,2,3,8,9]:[0,1,2,3];
+      const specimens=coppice?[4,5,6,7]:set.shape.type===0?[0,1,2,3,8,9,10]:[0,1,2,3];
       const maximum=coppice?Math.ceil(budget/shortCost):budget;
       set[key]=specimens.map(variant=>make(leafGeometry(T,keep,set.shape.type,variant,low),leaves,maximum,1));
       bladeCache.set(id,set[key]);
@@ -1897,12 +2084,13 @@
         const young=key===0&&tree.tall<.651;
         const base=young?mesh.geometry.attributes.sprigBase.array:null;
         const life=young?mesh.geometry.attributes.life.array:null;
+        const tex=young?mesh.geometry.attributes.uv.array:null;
         const ax=m[0]*U.x+m[2]*U.z, az=m[8]*U.x+m[10]*U.z;
         const bx=m[0]*V.x+m[2]*V.z, by=m[5]*V.y, bz=m[8]*V.x+m[10]*V.z;
         let l=Infinity,r=-Infinity,b=Infinity,h=-Infinity;
         for(let i=0;i<a.length;i+=3){
           const u=ax*a[i]+az*a[i+2];
-          const lift=young?base[i+1]+1.04*(a[i+1]-base[i+1])-.102*life[4*i/3+1]**2:a[i+1];
+          const lift=young&&tex[2*i/3]<1.5?base[i+1]+1.04*(a[i+1]-base[i+1])-.102*life[4*i/3+1]**2:a[i+1];
           const v=bx*a[i]+by*lift+bz*a[i+2];
           if(u<l)l=u;if(u>r)r=u;if(v<b)b=v;if(v>h)h=v;
         }
@@ -2015,14 +2203,32 @@
           if(!close||d>size*radii.y*.79)continue;
           const shoots=set.shape.sprays;
           const maximum=(outer+.57)**2;
-          for(let k=0;k<shoots.length;k++){
-            const spr=shoots[k],p=spr.p;
-            const y=t.tall*p[1]+t.y;
-            const by=y-eye.y;
-            if(by*by>maximum)continue;
-            const x=t.x+A*p[0]+B*p[2],z=t.z-B*p[0]+A*p[2],bx=x-eye.x,bz=z-eye.z;
-            const q=bx*bx+by*by+bz*bz;
-            if(q<maximum)nearby.push({q,spr,k,t,x,y,z,A,B,set});
+          const block=SHOOT_BLOCK;
+          // Adjacent sockets belong to the same bough. Reject a whole bough
+          // only if its exact local axis-aligned box lies outside the sphere
+          // of possible detailed leaves. Retain the original insertion order.
+          const large=t.h>2.65*(outer+.57);
+          let extents=set.shootBounds,lx=0,ly=0,lz=0,w2=0,h2=0;
+          if(large){
+            if(!extents)set.shootBounds=extents=shootBoxes(shoots);
+            const ex=eye.x-t.x,ez=eye.z-t.z;
+            lx=(t.cos*ex-t.sin*ez)/t.width;
+            lz=(t.sin*ex+t.cos*ez)/t.width;
+            ly=(eye.y-t.y)/t.tall;
+            w2=t.width*t.width;h2=t.tall*t.tall;
+          }
+          for(let j=0;j<shoots.length;j+=block){
+            const hi=min(shoots.length,j+block);
+            if(large&&!nearShootBox(extents,6*j/block,lx,ly,lz,w2,h2,maximum))continue;
+            for(let k=j;k<hi;k++){
+              const spr=shoots[k],p=spr.p;
+              const y=t.tall*p[1]+t.y;
+              const by=y-eye.y;
+              if(by*by>maximum)continue;
+              const x=t.x+A*p[0]+B*p[2],z=t.z-B*p[0]+A*p[2],bx=x-eye.x,bz=z-eye.z;
+              const q=bx*bx+by*by+bz*bz;
+              if(q<maximum)nearby.push({q,spr,k,t,x,y,z,A,B,set});
+            }
           }
         }
       }
@@ -2113,7 +2319,7 @@
 
   function build(ctx) { return buildForest(ctx); }
   if(typeof module!=='undefined' && module.exports && typeof document==='undefined'){
-    module.exports={forestLayout,makeSprig,sprayPoint,treeSkeleton,rand,unit,add,minus,scaled,dot,cross,length,mid,polar,clamp,smooth,FORM,H,SUN};
+    module.exports={shootBoxes,nearShootBox,SHOOT_BLOCK,forestLayout,makeSprig,sprayPoint,treeSkeleton,rand,unit,add,minus,scaled,dot,cross,length,mid,polar,clamp,smooth,FORM,H,SUN};
   }
   world.MeadowTrees={build};
 })(typeof window==='undefined'?globalThis:window);

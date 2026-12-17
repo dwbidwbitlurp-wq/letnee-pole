@@ -98,6 +98,7 @@
         +  1.72* mound(x-165,d-530,19,66)
         -  2.45* mound(x-152,d-532,19,88)
         -  4.65* mound(x-126,d-424,56,81)
+        -  1.70* mound(x-149,d-522,95,170)
         +  11 * mound(u+740, v-1144, 530, 511);
     }
     // Rolling hills continue behind the starting viewpoint and around the west.
@@ -202,12 +203,18 @@
   // This open saddle is screened after seedling placement so its ragged
   // edge can change without altering a single tree in the near woodland.
   function clearing(x,z) {
-    if(z> -381||z< -643||x<55||x>241)return 0;
+    if(z> -356||z< -643||x<55||x>241)return 0;
     const lip=grove(x-152+.27*(z+496),z+496,38,116);
     const hedge=6.1*noise(.008*x+22.1,.008*z-2.8)
                +7.3*noise(x*.056+12.6,z*.056+20.1)
                +3.2*noise(x*.147-51.2,z*.147-17.5);
-    return smooth(-8.5,8.5,lip-hedge)*smooth(384,402,-z);
+    // Two wooded fingers break up the far lip. They restore seedlings
+    // suppressed by this clearing rather than reseeding the distant forest.
+    const scrub=max(mound(x-149.7,z+439,4.6,15),.78*mound(x-119.3,z+472,8,27),
+                    .71*mound(x-181.6,z+598,5.7,9));
+    const apron=mound(x-114.7,z+384.4,11,26);
+    return max(smooth(.20,.64,apron),smooth(-8.5,8.5,lip-hedge)
+               *smooth(384,402,-z)*(1.-smooth(.17,.61,scrub)));
   }
   function visibleForest(x,z) { return forest(x,z)*(1-clearing(x,z)); }
 
@@ -491,15 +498,34 @@
   // Test the plane support function of an inclined box, not just its AABB.
   // Every indexed vertex lies inside this conservative prism, including
   // junction vertices on coarse strip boundaries.
-  function prismInView(planes,chunk) {
-    for(let i=0;i<6;i++) {
-      const p=planes[i],n=p.normal;
-      const d=n.x*chunk.x+n.y*chunk.y+n.z*chunk.z+p.constant;
-      const radius=abs(n.x+n.y*chunk.dx)*chunk.hx+abs(n.z+n.y*chunk.dz)*chunk.hz
-                   +abs(n.y)*chunk.hy;
-      if(d+radius<0)return false;
+  function prismPlane(plane,p) {
+    const n=plane.normal;
+    const d=n.x*p.x+n.y*p.y+n.z*p.z+plane.constant;
+    const r=abs(n.x+n.y*p.dx)*p.hx+abs(n.z+n.y*p.dz)*p.hz+abs(n.y)*p.hy;
+    return d+r;
+  }
+  function prismInView(planes,p,mask=63) {
+    // A broad part wholly inside a camera plane certifies every contained
+    // vertex for that plane. Only test faces cutting the parent footprint.
+    while(mask) {
+      const lowest=mask&-mask;
+      if(prismPlane(planes[31-Math.clz32(lowest)],p)<0)return false;
+      mask^=lowest;
     }
     return true;
+  }
+  function boxPlaneMask(planes,box) {
+    const lo=box.min,hi=box.max;
+    let mask=0;
+    for(let i=0;i<6;i++) {
+      const p=planes[i],n=p.normal;
+      const x=n.x>0,y=n.y>0,z=n.z>0;
+      const high=n.x*(x?hi.x:lo.x)+n.y*(y?hi.y:lo.y)+n.z*(z?hi.z:lo.z)+p.constant;
+      if(high<0)return -1;
+      const low=n.x*(x?lo.x:hi.x)+n.y*(y?lo.y:hi.y)+n.z*(z?lo.z:hi.z)+p.constant;
+      if(low<0)mask|=1<<i;
+    }
+    return mask;
   }
   // A conservative horizon from the real, opaque ground in the walking area.
   // For each world axis (both signs), store the *lowest* elevation visible
@@ -654,11 +680,12 @@
   }
   function clipGround(mesh,clip,horizon) {
     const g=mesh.geometry, block=mesh.fieldBlock;
-    if(!clip.intersectsBox(g.boundingBox)) { mesh.visible=false;return; }
+    const broad=boxPlaneMask(clip.planes,g.boundingBox);
+    if(broad<0) { mesh.visible=false;return; }
     let mask0=0,mask1=0;
     const tiles=block.tiles;
     for(let j=0;j<tiles.length;j++){
-      if(!prismInView(clip.planes,tiles[j])||horizon.buried(tiles[j]))continue;
+      if((broad&&!prismInView(clip.planes,tiles[j],broad))||horizon.buried(tiles[j]))continue;
       if(j<32)mask0|=1<<j;else mask1|=1<<(j-32);
     }
     mesh.visible=!!(mask0||mask1);
@@ -863,13 +890,19 @@
     vec3 bleach=mix(vec3(.783,.812,.811),vec3(1.386,1.225,1.113),season);
     gFaint*=mix(vec3(1.),bleach,hayfield);
     vec2 gap=(gp-vec2(151.,-506.))/vec2(121.,193.);
-    gFaint*=vec3(1.)-vec3(.132,.157,.088)*(1.-smoothstep(.06,.68,dot(gap,gap)));
+    // This isolated saddle faces away from the dry hayfield. It catches
+    // cooler, diffuse skylight while the exposed western ridge stays warm.
+    gFaint*=vec3(1.)-vec3(.081,.203,-.29)*(1.-smoothstep(.06,.68,dot(gap,gap)));
     gColour=mix(gColour,gFaint,gHorizon);
     float grain=dot(tufts.rga-vec3(.50,.50,.47),vec3(.41,.44,.49))
                   + dot(earth.rg-vec2(.5),vec2(.33,.21));
     float sweep=texture2D(gPattern,(gp-vec2(1.9,.65)*gClock)*.0123+.13*farBands.r).r;
     float gWaves=(sweep-.5)*smoothstep(3.,21.,gd)*.14;
-    gColour *= max(.19,1.+mix(grain,.39*(farBands.r-.5),gHorizon)+gWaves);
+    // Clumps on the remote cut meadow are subpixel; a quiet variation
+    // remains in the direction of the bank instead of a perfectly flat fill.
+    // Reuse two independently scaled, mipfiltered samples of the same turf.
+    float fieldFibre=(.165*(earth.r-.5)+.20*(tufts.r-.5))*hayfield*gHorizon;
+    gColour *= max(.19,1.+mix(grain,.39*(farBands.r-.5),gHorizon)+gWaves+fieldFibre);
     #ifdef SMALL_GROUND
       float turf=.45+.35*smoothstep(1.5,15.,gd)+.20*smoothstep(14.,42.,gd);
     #else
@@ -1255,10 +1288,9 @@
     });
     const blocks=[], n=48, span=80;
     const step=span/n;
-    // The stems remain in their original, fixed draw order. A descending
-    // directory of small plots tells us where the last potentially visible
-    // instance lives. Shortening the prefix never uploads a new instance array
-    // and never reorders or dither-swaps the plants.
+    // One fixed root order, two conservative bounds on the submitted span.
+    // The first and last potentially visible plots are found independently;
+    // a camera turn never regenerates, shuffles or dither-swaps the stems.
     const sectorN=8, sectorSize=span/sectorN;
     function sectors(X,Z,source,blade,membership,count) {
       const result=new Array(sectorN*sectorN);
@@ -1270,7 +1302,7 @@
           const x=X+sectorSize*(i%sectorN)+half;
           const z=Z+sectorSize*floor(i/sectorN)+half;
           result[i]=s={x,z,dx:0,dz:0,hx:half+1.6,hz:half+1.6,n:0,
-              lo:Infinity,hi:-Infinity,y:0,hy:0,end:0};
+              lo:Infinity,hi:-Infinity,y:0,hy:0,first:j,end:0};
         }
         s.n++;s.end=j+1;s.dx+=blade[k];s.dz+=blade[k+1];
       }
@@ -1286,12 +1318,12 @@
       for(let j=0;j<list.length;j++){
         const s=list[j];
         const p=prism(s.x,(s.lo+s.hi)*.5,s.z,s.dx,s.dz,s.hx,(s.hi-s.lo)*.5,s.hz);
-        p.end=s.end; list[j]=p;
+        p.first=s.first;p.end=s.end;list[j]=p;
       }
       return list;
     }
     const minRoot=mat.uniforms.gBand.value.x-.05,maxRoot=mat.uniforms.gBand.value.w+.05;
-    function lastVisible(eye,frustum,horizon,list) {
+    function extent(eye,frustum,horizon,list,first) {
       const half=sectorSize*.5+.32;
       for(let k=0;k<list.length;k++){
         const s=list[k], u=abs(eye.x-s.x),v=abs(eye.z-s.z);
@@ -1302,7 +1334,7 @@
           if((u+half)*(u+half)+(v+half)*(v+half)+h*h<minRoot*minRoot)continue;
         }
         if(!frustum||(prismInView(frustum.planes,s)&&!horizon.buried(s)))
-          return s.end;
+          return first?s.first:s.end;
       }
       return 0;
     }
@@ -1341,18 +1373,30 @@
         count++;
       }
       if(!count)continue;
-      const g=new T.InstancedBufferGeometry();
-      g.setAttribute('position',qa);g.setIndex(qi);
-      const shoot=new T.InstancedBufferAttribute(origins.slice(0,4*count),4);
-      const tint=new T.InstancedBufferAttribute(pigments.slice(0,4*count),4,true);
-      g.setAttribute('shoot',shoot);
-      g.setAttribute('blade',new T.InstancedBufferAttribute(blades.slice(0,4*count),4));
-      g.setAttribute('tone',tint);
-      g.instanceCount=count;
-      g.boundingBox=new T.Box3(new T.Vector3(X-3,yMin-3,Z-3),
+      const shoot=new T.InstancedInterleavedBuffer(origins.slice(0,4*count),4);
+      const blade=new T.InstancedInterleavedBuffer(blades.slice(0,4*count),4);
+      const tint=new T.InstancedInterleavedBuffer(pigments.slice(0,4*count),4);
+      const bounds=new T.Box3(new T.Vector3(X-3,yMin-3,Z-3),
                               new T.Vector3(X+span+3,yMax+3,Z+span+3));
-      g.boundingSphere=g.boundingBox.getBoundingSphere(new T.Sphere());
-      const mesh=new T.Mesh(g,mat);
+      const sphere=bounds.getBoundingSphere(new T.Sphere());
+      const batch=max(48,Math.ceil(count/12)),variants=[];
+      // A geometry view changes only the three attribute-pointer offsets.
+      // All offsets bind the same immutable root/blade buffers and mutable
+      // shade bytes; no extra VBO data, shader or draw call is introduced.
+      function geometry(bin) {
+        let g=variants[bin];
+        if(g)return g;
+        const base=bin*batch,ofs=base*4;
+        g=variants[bin]=new T.InstancedBufferGeometry();
+        g.setAttribute('position',qa);g.setIndex(qi);
+        g.setAttribute('shoot',new T.InterleavedBufferAttribute(shoot,4,ofs));
+        g.setAttribute('blade',new T.InterleavedBufferAttribute(blade,4,ofs));
+        g.setAttribute('tone',new T.InterleavedBufferAttribute(tint,4,ofs,true));
+        g.userData.swardBase=base;g.instanceCount=count-base;
+        g.boundingBox=bounds;g.boundingSphere=sphere;
+        return g;
+      }
+      const mesh=new T.Mesh(geometry(0),mat);
       mesh.name='Sward / '+i+','+j;
       mesh.matrixAutoUpdate=false;
       group.add(mesh);
@@ -1371,7 +1415,8 @@
       }
       const box=prism(cx,(lo+hi)*.5,cz,dx,dz,span*.5+3,(hi-lo)*.5,span*.5+3);
       const list=sectors(X,Z,origins,blades,membership,count);
-      blocks.push({mesh,shoot,tint,x:cx,z:cz,prism:box,list});
+      blocks.push({mesh,shoot,tint,x:cx,z:cz,prism:box,list,front:list.slice().sort((a,b)=>a.first-b.first),
+                   batch,geometry,variants});
     }
     ctx.scene.add(group);
     let lit=false;
@@ -1381,14 +1426,19 @@
       const eye=ctx.camera.position;
       const relight=!lit&&typeof ctx.treeShade==='function';
       if(!changed&&!relight)return;
-      for(const{mesh,shoot,tint,x,z,prism,list} of blocks) {
+      for(const{mesh,shoot,tint,x,z,prism,list,front,batch,geometry} of blocks) {
         const dx=eye.x-x,dz=eye.z-z;
         mesh.visible=dx*dx+dz*dz<radius*radius &&
                     (!frustum||(prismInView(frustum.planes,prism)&&!horizon.buried(prism)));
         if(mesh.visible){
-          const limit=lastVisible(eye,frustum,horizon,list);
-          mesh.geometry.instanceCount=limit;
+          const limit=extent(eye,frustum,horizon,list,false);
           mesh.visible=limit>0;
+          if(limit) {
+            const start=extent(eye,frustum,horizon,front,true);
+            const bin=floor(start/batch),g=geometry(bin);
+            g.instanceCount=limit-g.userData.swardBase;
+            mesh.geometry=g;
+          }
         }
         if(!relight)continue;
         const p=shoot.array,c=tint.array;
@@ -1400,7 +1450,7 @@
     }
     function dispose(){
       ctx.scene.remove(group);
-      for(const {mesh} of blocks)mesh.geometry.dispose();
+      for(const {variants} of blocks)for(const g of variants)if(g)g.dispose();
       strokes.dispose(); mat.dispose();
     }
     return {update,dispose};

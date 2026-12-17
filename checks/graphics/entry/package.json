@@ -1,0 +1,9 @@
+{
+  "dependencies": {
+    "jsdom": "27.3.0"
+  },
+  "name": "summer-meadow-dom-entry-check",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Optional virtual DOM for the offline HTML entry regression check."
+}

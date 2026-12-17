@@ -17,9 +17,9 @@ const build=full||args.includes('--build');
 function option(name,otherwise=null){ return args.find(s=>s.startsWith('--'+name+'='))?.split('=')[1]??otherwise; }
 const tmp=path.resolve(option('output',path.join(os.tmpdir(),'trees-draft')));
 fs.mkdirSync(tmp,{recursive:true});
-const layers=option('layer','leaflets,bunch,visibility,crown,bark,tissue').split(',');
-const topics={leaflets:[64,6,8,8],leaf:[8,3,4,2],spray:[16,2,4,4],bunch:[16,1,4,4],crown:[16,0,4,4],view:[1,4,1,1]};
-const tiers={leaflets:[160,224,256],leaf:[384,448,512],spray:[320,384,512],bunch:[192,320,384],crown:[256,384,448],view:[450,640,768]};
+const layers=option('layer','leaflets,terminals,bunch,visibility,crown,bark,tissue').split(',');
+const topics={terminals:[3,6,4,1],leaflets:[64,6,8,8],leaf:[8,3,4,2],spray:[16,2,4,4],bunch:[16,1,4,4],crown:[16,0,4,4],view:[1,4,1,1]};
+const tiers={terminals:[128,256,256],leaflets:[160,224,256],leaf:[384,448,512],spray:[320,384,512],bunch:[192,320,384],crown:[256,384,448],view:[450,640,768]};
 function compile(){
   const bin=path.resolve(tmp,'trees-ray'),src=path.resolve(__dirname,'trees-ray.cpp');
   if(fs.existsSync(bin)&&fs.statSync(bin).mtimeMs>fs.statSync(src).mtimeMs)return bin;
@@ -41,7 +41,7 @@ function entity(a,b,c,kind,tint,extra1,extra2,extra3){
 }
 const zero=[0,0,0];
 function wood(a,b,r,s,ord=1,tone=1){entity(a,minus(b,a),zero,-1,tone,r,s,ord);}
-const shoots=Array.from({length:8},(_,k)=>Array.from({length:10},(_,v)=>makeSprig(k,v)));
+const shoots=Array.from({length:8},(_,k)=>Array.from({length:11},(_,v)=>makeSprig(k,v)));
 function shoot(type,t,variant){
   const sg=shoots[type][variant];
   for(const w of sg.twig)wood(sprayPoint(t,w.p),sprayPoint(t,w.q),w.r*t.l,w.s*t.l,4,.78+.31*t.tone);
@@ -60,6 +60,10 @@ function model(index) {
 function makeLayer(layer,i){
   cursor=0;
   let kind=i%8;
+  if(layer==='terminals'){
+    shoot(0,{p:[0,0,0],dir:[0,1,0],side:[1,0,0],l:1,width:1,tone:1},8+i);
+    return [0,.498,0,1.119,1.064];
+  }
   if(layer==='leaf'){
     entity([0,.034,0],[0,.930,0],[.87,0,0],kind,1.02,-.103,.122,.137+.11*kind);
     return [0,.5,0,1,1];
@@ -124,15 +128,18 @@ function foliageStats(label,tex) {
 async function encode(data,width,height,name,layer){
   const sht=sharp(data,{raw:{width,height,channels:4}});
   await sht.clone().png({compressionLevel:3}).toFile(path.resolve(tmp,name+'.png'));
-  return sht.webp({quality:layer==='tissue'||layer==='leaflets'?95:layer==='crown'?91:88,alphaQuality:94,effort:5,smartSubsample:true}).toBuffer();
+  return sht.webp({quality:layer==='tissue'||layer==='leaflets'||layer==='terminals'?95:layer==='crown'?91:88,alphaQuality:94,effort:5,smartSubsample:true}).toBuffer();
 }
-async function bakeVisibility(){
+async function bakeVisibility(previous){
   // Luminance caches for mid-/near-LOD foliage. Each five-byte probe is the
   // sky fraction plus visibility toward the sun at four orthogonal yaws.
   const scene=path.resolve(tmp,'treeModel.bin');
   const sites=path.resolve(tmp,'probes.bin'), result=path.resolve(tmp,'probes.light');
-  const sets=[];
+  const sets=Array.isArray(previous)?previous.slice():[];
+  const pick=option('prototype');
+  if(pick!==null&&(!Number.isInteger(+pick)||+pick<0||+pick>=17||sets.length!==17)) throw Error('A single prototype update requires a complete existing visibility cache and index 0..16');
   for(let i=0;i<17;i++){
+    if(pick!==null&&i!==+pick)continue;
     cursor=0;
     const shape=model(i<8?i:i+8);
     fs.writeFileSync(scene,Buffer.from(buf.buffer,0,cursor*4));
@@ -146,7 +153,7 @@ async function bakeVisibility(){
     cp.execFileSync(baker,[scene,result,0,full?40:18,0,5,0,0,0,0,0,+option('threads',3),sites].map(String));
     const data=fs.readFileSync(result);
     if(data.length!==shape.sprays.length*5)throw new Error('incomplete visibility cache');
-    sets.push(data.toString('base64'));
+    sets[i]=data.toString('base64');
     console.log('exposure probes',i,data.length/5);
   }
   return sets;
@@ -160,7 +167,7 @@ async function makeSheet(layer) {
   const sx=layer==='view'?Math.floor(size*1.78):size,sy=size;
   const X=sx*savedCols, Y=sy*savedRows;
   const sheet=Buffer.alloc(X*Y*4);
-  const spp=+option('spp',layer==='leaf'||layer==='leaflets'?(full?10:4):preview?3:full?16:6);
+  const spp=+option('spp',layer==='leaf'||layer==='leaflets'||layer==='terminals'?(full?10:4):preview?3:full?16:6);
   const sky=+option('rays',material===6?(full?3:1):material===0||material===1||material===4?(preview?2:full?10:4):1);
   const scene=path.resolve(tmp,'treeModel.bin');
   const raw=path.resolve(tmp,'treeView.rgba');
@@ -202,7 +209,7 @@ async function makeSheet(layer) {
       atlas.bark='data:image/webp;base64,'+data.toString('base64');
       continue;
     }
-    const data=layer==="visibility"?await bakeVisibility():await makeSheet(layer);
+    const data=layer==="visibility"?await bakeVisibility(atlas.visibility):await makeSheet(layer);
     if(layer!=='view')atlas[layer]=data;
   }
   if(build&&option('index')===null){

@@ -1,0 +1,15 @@
+{
+  "name": "summer-meadow-offline-graphics-checks",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline development tests for the meadow renderer; not used by the game.",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@luma.gl/constants": "9.4.2",
+    "@napi-rs/canvas": "1.2.1",
+    "gl-constants": "1.0.0",
+    "koffi": "3.5.0"
+  }
+}

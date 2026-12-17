@@ -26,6 +26,36 @@
   ]);
   const sunVector = [-.44, .69, -.57];
 
+  // The collision grid contains trunk cylinders only. Optical shadows and
+  // near-sun occlusion also need broad crowns outside the walkable area.
+  // Both consult this read-only index of the actual forest layout.
+  const crownWindows = new WeakMap();
+  function anyCrown(trees,p,r,predicate) {
+    if(trees.length<128) return trees.some(predicate);
+    let grid=crownWindows.get(trees);
+    if(!grid||grid.count!==trees.length) {
+      const bins=new Map();
+      for(const tree of trees) {
+        const key=Math.floor(tree.x/24)+Math.floor(tree.z/24)*65536;
+        const row=bins.get(key);
+        if(row)row.push(tree);else bins.set(key,[tree]);
+      }
+      grid={count:trees.length,bins};crownWindows.set(trees,grid);
+    }
+    const a=Math.floor((p.x-r)/24),b=Math.floor((p.x+r)/24);
+    const c=Math.floor((p.z-r)/24),d=Math.floor((p.z+r)/24);
+    // Search from the viewer outward: in dense forest a nearby crown will
+    // often answer the query before a more distant cell is touched.
+    const cx=Math.floor(p.x/24),cz=Math.floor(p.z/24);
+    const home=grid.bins.get(cx+cz*65536);
+    if(home?.some(predicate))return true;
+    for(let j=c;j<=d;j++)for(let i=a;i<=b;i++) {
+      if(i===cx&&j===cz)continue;
+      if(grid.bins.get(i+j*65536)?.some(predicate))return true;
+    }
+    return false;
+  }
+
   /** Fast, horizontal disc resolution for a walking body against tree trunks.
    * Trunk radius deliberately excludes low branches and crowns. */
   class Trunks {
@@ -292,21 +322,20 @@
       this.shadowSource=source;
       this.forestCheck.copy(eye);
       const u=this.u,v=this.v;
-      for(const tree of source) {
+      return anyCrown(source,eye,98,tree=>{
         const x=tree.x-eye.x;
-        if(Math.abs(x)>98) continue;
+        if(Math.abs(x)>98) return false;
         const z=tree.z-eye.z;
-        if(Math.abs(z)>98) continue;
+        if(Math.abs(z)>98) return false;
         // Test an intentionally oversized crown cylinder in light space,
         // including both the 2 m cache region and the farthest bent shoot.
         const h=tree.h||14,r=1.6*(tree.r||4)+3;
         const lateral=x*u.x+z*u.z;
-        if(Math.abs(lateral)>this.span+r) continue;
+        if(Math.abs(lateral)>this.span+r) return false;
         const y=(tree.y??eye.y)+.51*h-eye.y;
         const vertical=x*v.x+y*v.y+z*v.z;
-        if(Math.abs(vertical)<this.span+r+.5*h) return true;
-      }
-      return false;
+        return Math.abs(vertical)<this.span+r+.5*h;
+      });
     }
     follow(point, t, force = false) {
       const {renderer, sun, quality} = this.ctx;
@@ -378,6 +407,7 @@
       this.coverage = 0;
       this.power = {value:0};
       this.aspect = {value:1};
+      this.lensScale = {value:1};
       this.lastTransmission = 1;
       this.cloudTime = -1;
       this.inFrame = false;
@@ -438,12 +468,12 @@
       this.haloGeo.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
       this.haloGeo.setIndex(indices);
       this.haloMat = new T.ShaderMaterial({
-        uniforms:{sun:{value:this.sun},strength:this.power,aspect:this.aspect,
+        uniforms:{sun:{value:this.sun},strength:this.power,aspect:this.aspect,lensScale:this.lensScale,
           opening:{value:this.opening},axis:{value:this.axis},
           patchMap:{value:this.patch},aperture:{value:this.aperture}},
         vertexShader:`
           uniform vec2 sun;
-          uniform float aspect;
+          uniform float aspect, lensScale;
           uniform sampler2D patchMap;
           uniform vec3 aperture;
           varying vec2 p;
@@ -469,7 +499,7 @@
             layer=position.z;
             vec2 origin=layer<.5?sun:layer<1.5?center*1.95-sun*.95:center*2.12-sun*1.12;
             p=position.xy*(layer<.5?.46:layer<1.5?.016:.011);
-            gl_Position=vec4(origin+2.*p/vec2(aspect,1.),0.,1.);
+            gl_Position=vec4(origin+2.*p*(layer<.5?lensScale:1.)/vec2(aspect,1.),0.,1.);
           }`,
         fragmentShader:`
           varying vec2 p;
@@ -499,6 +529,11 @@
               float diffraction=.63*shaft+.55*lobe*exp(-14.6*r);
               vec3 glow=vec3(1.,.959,.936)*inner+vec3(1.,.715,.457)*veil;
               glow+=vec3(1.,.826,.745)*amber+vec3(1.,.789,.621)*diffraction;
+              // A narrow, nearly achromatic skirt around the sunlit gap.
+              // It raises transmitted light between individual leaves but
+              // falls away before the surrounding canopy is washed out.
+              glow+=vec3(1.,.959,.912)*.195*exp(-54.*r*r)*smoothstep(.017,.061,r)*(1.-smoothstep(.125,.211,r));
+              glow*=1.-.25*smoothstep(.16,.33,r);
               light=glow*(1.-smoothstep(.34,.46,r));
             }
             gl_FragColor=vec4(max(light,vec3(0.))*strength,1.);
@@ -543,19 +578,18 @@
       this.canopy=false;
       const trees=this.ctx.trees?.trees||root.MeadowTreePositions||[];
       const norm=1/(sun.x*sun.x+sun.z*sun.z);
-      for(const tree of trees) {
+      this.canopy=anyCrown(trees,eye,34,tree=>{
         const x=tree.x-eye.x;
-        if(Math.abs(x)>34) continue;
+        if(Math.abs(x)>34) return false;
         const z=tree.z-eye.z;
-        if(Math.abs(z)>34) continue;
+        if(Math.abs(z)>34) return false;
         const dist=clamp((x*sun.x+z*sun.z)*norm,.1,22);
         const a=x-dist*sun.x,b=z-dist*sun.z,r=1.6*(tree.r||3)+2;
-        if(a*a+b*b>r*r) continue;
+        if(a*a+b*b>r*r) return false;
         const base=tree.y??eye.y-1.6;
-        if(eye.y+dist*sun.y>base+(tree.h||14)+r*.53) continue;
-        this.canopy=true;
-        break;
-      }
+        if(eye.y+dist*sun.y>base+(tree.h||14)+r*.53) return false;
+        return true;
+      });
       return this.canopy;
     }
     update(dt,t) {
@@ -579,6 +613,9 @@
       }
       this.sun.set(this.p.x,this.p.y);
       this.aspect.value=camera.aspect;
+      // Preserve the angular extent of the glow while zooming, including
+      // when a 90° cube face is later projected through the walking lens.
+      this.lensScale.value=Math.tan(29*DEG)/Math.tan(camera.fov*DEG*.5);
       this.radius.set(r/camera.aspect,r);
       // Limit the depth test to the first 22 metres; distant ridges and
       // clouds may eclipse the disk, but cannot create a foreground flare.
