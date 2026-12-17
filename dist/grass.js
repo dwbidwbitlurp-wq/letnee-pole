@@ -95,6 +95,26 @@
 
   // Distinct denser colonies in two woodland openings and along the open
   // stream shoulders. The varied cream tones share the same small head.
+  // Irregular bright colonies on the stream-facing slope, not a row along
+  // its shore. A flat shelf or a wet bend still uses the exact root mask.
+  const brookCups=[
+    [-88,-1,2.1,3.8,2.1,.91],[-91.6,-1,4.25,4.0,2.8,.99],
+    [-95.2,-1,6.1,4.8,2.15,.88],[-94,1,3.0,4.7,2.6,.94],
+    [-99,-1,4.7,4.0,3.2,.83],[-106,1,2.4,4.8,2.6,.93],
+    [-116,-1,3.3,4.9,3.,.84],[-124,1,4.9,6.6,4.4,.84],
+    [-134,1,2.4,5.1,3.3,.80],[-147,-1,4.7,4.7,3.2,.74]
+  ];
+  function brookBlooms(dx,z) {
+    let bed=0;
+    for(const [cz,side,offset,along,cross,weight] of brookCups) {
+      const dz=z-cz, across=dx-side*offset+.11*dz;
+      if(Math.abs(dz)>=along || Math.abs(across)>=cross)continue;
+      bed=Math.max(bed,weight*(1.-cubic(.14,1.,(dz/along)**2+(across/cross)**2)));
+    }
+    if(!bed)return 0.;
+    const flecks=.52*noise(.57*dx+.10*z,.48*z,59511)+.48*noise(1.11*dx,1.42*z,43599);
+    return bed*(.48+.52*cubic(.23,.72,flecks));
+  }
   const sunnyCups=[
     [-34.2,-79.2,3.7,2.7,.97],[-31.4,-83.9,3.5,3.6,.81],
     [-24.9,-88.4,5.1,4.1,.85],[-17.9,-89.9,4.7,3.9,.97],
@@ -123,7 +143,7 @@
 
   // The cutout atlas is made once from tapered, curved strokes. There is no
   // image load or network dependency, including when opened as a local file.
-  function makeAtlas(T, compact, distant=false) {
+  function makeAtlas(T, compact, distant=false, thick=false) {
     const tile=compact ? 128 : 256;
     const canvas=document.createElement('canvas');
     canvas.width=canvas.height=tile*4;
@@ -343,6 +363,19 @@
         weave(dry,k);
         c.restore();
         continue;
+      }
+      if(thick) {
+        // A low interwoven body between the tall shoots. Painted underneath
+        // with a separate seed: panel crests, flower colours and locations
+        // stay the same. Several leaves collapse into a coherent area at mip.
+        const stitch=random(0xa61ed11+k*3511);
+        for(let j=0;j<13;j++) {
+          const x=16+(j+stitch())*(223/13);
+          const base=202+55*stitch(),right=stitch()<.5?1:-1;
+          const span=Math.max(9-x,Math.min(247-x,right*(33+79*stitch())));
+          bridge(x,base,span,70+87*stitch(),13+35*stitch(),
+                 1.65+2.25*stitch(),false,.68+.35*stitch(),stitch()*.65-.32);
+        }
       }
       // Distant groups carry more of the arched foreground silhouette.
       // Keep several independently rooted fans (and a few low crossing
@@ -1810,21 +1843,28 @@ void main() {
           if(greens) {
             const west=inWestOpening?Math.max(grassPocket(x,z,-34,-83,25,26),
                          grassPocket(x,z,-13,-93,35,34)):0.;
-            const valley=bend*cubic(.41,2.4,lip)*(1.-cubic(17,34,lip));
+            const valley=bend*cubic(-.39,1.63,lip)*(1.-cubic(15,32,lip));
             const variation=.76+.24*noise(.091*x-.022*z,.074*z+.018*x,672983);
-            greens[k]=Math.max(.94*west,valley)*variation*daylight;
+            // The shoulders are ordinary meadow, not an independently
+            // graded neon strip. Retain a smaller, moist-green variation.
+            greens[k]=Math.max(.94*west,.75*valley)*variation*daylight;
           }
-          if(golden)golden[k]=goldenDrift(x,z)*(.25+.75*daylight)*(brook?cubic(.8,2.4,lip):1.);
+          if(golden) {
+            const sunlit=goldenDrift(x,z)*(brook?cubic(.48,2.1,lip):1.);
+            const clusters=brook?brookBlooms(x-brook.x,z)*cubic(-.26,.95,lip):0.;
+            golden[k]=Math.max(sunlit,clusters)*(.19+.81*daylight);
+          }
         }
       }
       const verges=bladeField?new Float32Array(cols*rows):null;
       const creekMeadow=bladeField && terrain.streamAt &&
-        x0+size> -139 && x0< -52 && z0+size> -160 && z0< -60;
+        x0+size> -155 && x0< -42 && z0+size> (terrain.streamEnd??-222) &&
+        z0< (terrain.streamStart??28);
       const shoulders=creekMeadow?new Float32Array(cols*rows):null;
       if(verges)for(let j=0;j<rows;j++) {
         const z=2*(hz+j);
-        const brook=shoulders && z>-158 && z<-62 ? terrain.streamAt(z):null;
-        const reach=brook?cubic(-158,-127,z)*(1.-cubic(-83,-62,z))*(brook.gate??1.):0.;
+        const brook=shoulders ? terrain.streamAt(z):null;
+        const reach=brook?(brook.gate??1.):0.;
         for(let i=0;i<cols;i++) {
           const k=i+cols*j;
           verges[k]=vergeAt(hx+i,hz+j);
@@ -1832,9 +1872,11 @@ void main() {
             // Sunlit grass walks along the combe just above both banks.
             // Widen into the shoulders, never flatten to a lime-green stripe.
             const x=2*(hx+i), bank=Math.abs(x-brook.x)-brook.half;
-            shoulders[k]=reach*cubic(.32,2.1,bank)*(1.-cubic(12,27,bank))
-                         *(.68+.32*noise(.14*x+.06*z,.10*z,28304))
-                         *(1.-cubic(.16,.71,clamp(treeShade(x,z)||0)));
+            // The exact mineral/water exclusion is still tested per root.
+            // Dry-side toes carry turf too; there is no bald setback stripe.
+            shoulders[k]=reach*cubic(-.67,.88,bank)*(1.-cubic(15.,29.,bank))
+                         *(.70+.30*noise(.14*x+.06*z,.10*z,28304))
+                         *(1.-cubic(.24,.87,clamp(treeShade(x,z)||0)));
           }
         }
       }
@@ -1904,30 +1946,42 @@ void main() {
         const brushedBed=cubic(.21,.80,.52*hummock+.29*brushed+.19*grain);
         site.growth=Math.min(.568,.223+.142*wet+.125*(hummock-.45)+.086*(tufts-.52)
                              +.068*tall)*(.86+.30*brushedBed)*(1.-.48*eroded)*(1.-.39*wood);
+        site.vigour=clamp((1.-.97*eroded)*(1.-.82*wood)*(.86+.26*tufts));
         if(bladeField) {
           const open=(1.-.86*cubic(.20,.76,wood))*(1.-.67*eroded);
           const edge=site.verge*open;
-          const creek=site.shoulder*open;
+          // Damp brows share the same high fescue, crossing flag leaves
+          // and young fans as the meadow. A tree-density mask alone is not
+          // evidence of bare litter on a brightly exposed bank.
+          const creek=site.shoulder*(1.-.53*eroded)*(1.-.54*wood);
           // The woodland mask describes tree density, not unbroken shade.
           // Let light pockets and broken margins carry short grassy drifts;
           // leave the darker crown interiors and exposed litter patchy.
-          const sunflecks=1.-cubic(.29,.83,uv);
-          const colonies=.12+.88*cubic(.25,.74,.56*hummock+.44*tufts);
+          const sunflecks=1.-cubic(.35,.90,uv);
+          const colonies=.34+.66*cubic(.25,.74,.56*hummock+.44*tufts);
           const woodGap=cubic(.14,.81,wood)*sunflecks*colonies*(1.-.95*eroded);
+          // Medium wear used to reduce number, width AND height together.
+          // Keep the most eroded ground legible; allow grass to knit back
+          // into partially worn ground instead of making metre-sized holes.
+          const knit=cubic(.055,.43,eroded)*(1.-cubic(.55,.93,eroded))*
+                     (1.-.86*wood+.54*woodGap);
+          site.vigour=clamp(site.vigour+.19*knit+.15*woodGap+.215*creek);
+          site.growth*=1.+.085*knit+.115*woodGap+.172*creek;
           site.woodGap=woodGap;
           // Lengthen the standing leaves, not the height of every plant.
           // Preserve the short hollows, worn grass and shaded forest floor.
-          site.bladeHeight=1.+open*(.123+.104*brushedBed)+edge*(.207+.064*tall)+.106*creek+.095*woodGap;
-          site.bladeWidth=1.+open*(.082+.113*brushedBed)+.112*edge+.055*creek+.073*woodGap;
-          site.bladeSun=clamp(edge*(.69+.38*brushedBed)+1.08*creek);
+          site.bladeHeight=1.+open*(.123+.104*brushedBed)+edge*(.207+.064*tall)+.173*creek+.095*woodGap;
+          site.bladeWidth=1.+open*(.082+.113*brushedBed)+.112*edge+.091*creek+.073*woodGap;
+          site.bladeSun=clamp(edge*(.69+.38*brushedBed)+.54*creek);
         }
         site.laid=laid;
         site.heading=1.96*(noise(.31*x-.16*z,.22*z+.12*x,699)-.49)
                      +.56*(grain-.48)+.48*(brushed-.5)+.185;
-        site.vigour=clamp((1.-.97*eroded)*(1.-.82*wood)*(.86+.26*tufts));
         // Longer sweeps of lit blades and darker hollows, rather than a
         // change of brightness for every little root in the same tuft.
         site.light=(.59+.42*hummock+.22*tufts+.14*grain)*(1.-.21*laid);
+        if(site.shoulder>0.)site.light*=1.+.128*site.shoulder*(1.-.80*uv);
+        if(site.goldFlowers>0. && x< -49)site.light*=1.+.047*site.goldFlowers*(1.-uv);
         site.dry=clamp(.15+.80*(1.-wet)+.26*(grain-.5)+.6*eroded);
         return site;
       };
@@ -1987,9 +2041,24 @@ void main() {
   function makeLayer(T, group, terrain, setup, shared, stream, config, model) {
     const {kind,size:tile,density,inner,outer,salt,max,scale=1,start=0,end=0,batch=1}=config;
     const size=tile*batch;
-    const count=Math.ceil(tile*tile*density);
+    const scattered=Math.ceil(tile*tile*density);
+    const count=scattered+Math.ceil(tile*tile*(config.infill||0));
+    // Supplement weak parts of the outer sward rather than stacking a global
+    // multiplier on already dense clumps. No mask, ground tint or near root
+    // is changed; holes from trails, rocks and stream beds remain protected.
+    const fillBins=config.infill?Math.max(4,Math.round(tile/.78)):0;
+    const binScale=fillBins/tile;
     const extraFront=kind==='BLOOM'?Math.ceil(1.03*tile*tile):0;
     const capacity=(count+extraFront)*max*batch*batch;
+    // Keep established plants exactly where they are. Search for empty
+    // pockets in just the two supporting layers, *after* normal seeding.
+    // These are occupancy bins in a world tile, never in the player's view.
+    const fillSide=(config.lowWeave||kind==='ARCH') ? Math.max(2,Math.round(tile*Math.sqrt(density/2.35))) : 0;
+    const seated=fillSide ? new Uint8Array(fillSide*fillSide) : null;
+    const woodSide=config.woodFill ? Math.max(2,Math.round(tile/config.woodFill)) : 0;
+    const woodSeats=woodSide?new Uint8Array(woodSide*woodSide):null;
+    const forest=terrain.forest||(woodSide?((x,z)=>+terrain.isForest(x,z)):null);
+    const woodScale=woodSide/tile;
     const defines={[kind]:1};
     // Older WebGL 1 cards sometimes have four vertex samplers but many
     // fragment samplers. A plant has one root coordinate at every vertex,
@@ -2315,9 +2384,29 @@ void main() {
       cell.tx=tx; cell.tz=tz;
       const x0=tx*size,z0=tz*size;
       const buffer=cell.data.array;
-      const height=terrain.height;
+      const height=terrain.height, path=terrain.pathBounds;
       let ptr=0,lo=Infinity,hi=-Infinity,peak=0;
+      let treadTile=false, suppressed=0;
       function emit(x,y,z,h,c,s,width,lean,r,g,b,phase,shade,light,u,v) {
+        if(treadTile) {
+          const tread=terrain.pathCore(x,z);
+          if(tread>.055) {
+            // Suppress emitted stems, not candidate RNG draws. Moving
+            // the mask therefore never reshuffles the extant plants.
+            const blades=kind==='BLADE'||kind==='ARCH'||kind==='SWARD';
+            const flattened=kind==='THATCH';
+            const pin=hash(x*10493|0,z*12573|0,8753)*2.3283064365386963e-10;
+            const crush=cubic(.075,.69,tread);
+            const cut=blades?cubic(.14,.66,tread):
+                     flattened?.89*cubic(.22,.91,tread):cubic(.075,.44,tread);
+            if(pin<cut){suppressed+=16;return;}
+            if(blades || kind==='CLOVER') {
+              h*=1.-.84*crush;
+              width*=1.-.35*crush;
+              if(kind==='BLADE'||kind==='ARCH')lean=Math.min(1.34,lean+.31*crush);
+            }
+          }
+        }
         buffer[ptr++]=x;buffer[ptr++]=y;buffer[ptr++]=z;buffer[ptr++]=h;
         buffer[ptr++]=c;buffer[ptr++]=s;buffer[ptr++]=width;buffer[ptr++]=lean;
         buffer[ptr++]=r;buffer[ptr++]=g;buffer[ptr++]=b;buffer[ptr++]=phase;
@@ -2330,26 +2419,79 @@ void main() {
       // Batching groups immutable, world-seeded blocks without replanting them.
       for(let iz=tz*batch;iz<(tz+1)*batch;iz++) for(let ix=tx*batch;ix<(tx+1)*batch;ix++) {
         const bx=ix*tile,bz=iz*tile;
-        const rng=random(hash(ix,iz,salt));
+        treadTile=!!path&&bx+tile+.4>path.x&&bx-.4<path.xEnd&&bz+tile+.4>path.z&&bz-.4<path.zEnd;
+        const normalRng=random(hash(ix,iz,salt));
+        // Only woodland tiles need the second pass. Sample interior and
+        // corners so the edges of a clearing join up across tile boundaries.
+        const woods=woodSeats&&(forest(bx+.5*tile,bz+.5*tile)>.27||
+          forest(bx,bz)>.27||forest(bx+tile,bz)>.27||forest(bx,bz+tile)>.27||forest(bx+tile,bz+tile)>.27);
+        const woodRng=woods?random(hash(ix,iz,salt^0x53c183)):null;
+        if(woods)woodSeats.fill(0);
         const flowerCards=kind==='SWARD'&&!!config.texture;
         const blades=kind==='BLADE'||kind==='ARCH'||kind==='SWARD';
         const sample=setup(bx,bz,tile,kind==='BLOOM'||kind==='SPIKE'||flowerCards,
             blades,kind==='BLOOM'||flowerCards,blades||kind==='LEAF'||kind==='FORB');
+        const occupancy=fillBins?new Uint8Array(fillBins*fillBins):null;
         const frontCount=extraFront&&bx+tile> -39&&bx< -29&&bz+tile> -87&&bz< -76?extraFront:0;
-        for(let i=0;i<count+frontCount;i++) {
-          const x=bx+tile*rng(),z=bz+tile*rng();
+        if(seated)seated.fill(0);
+        const regular=count+frontCount, usual=regular+(seated?seated.length:0);
+        const attempts=usual+(woods?woodSeats.length:0),tileEnd=ptr+suppressed+count*max*16;
+        for(let i=0;i<attempts;i++) {
+          const woodSlot=i-usual,infill=woodSlot>=0;
+          const rng=infill?woodRng:normalRng,slot=infill?-1:i-regular;
+          if(infill?(woodSeats[woodSlot]>=2||ptr+suppressed+max*16>tileEnd):
+                   (slot>=0&&(seated[slot]||ptr+suppressed+max*16>tileEnd)))continue;
+          // A separate seed supplements thin woodland pockets without
+          // moving any existing roots or changing relatively full cells.
+          let x=infill?bx+((woodSlot%woodSide)+.18+.64*rng())/woodScale:
+                slot<0?bx+tile*rng():bx+tile*((slot%fillSide)+.15+.70*rng())/fillSide;
+          let z=infill?bz+((woodSlot/woodSide|0)+.18+.64*rng())/woodScale:
+                slot<0?bz+tile*rng():bz+tile*((slot/fillSide|0)+.15+.70*rng())/fillSide;
+          if(occupancy && slot<0 && i>=scattered) {
+            let least=occupancy[Math.floor((x-bx)*binScale)+fillBins*Math.floor((z-bz)*binScale)];
+            for(let probe=0;least>0 && probe<2;probe++) {
+              const xx=bx+tile*rng(),zz=bz+tile*rng();
+              const used=occupancy[Math.floor((xx-bx)*binScale)+fillBins*Math.floor((zz-bz)*binScale)];
+              if(used<least){x=xx;z=zz;least=used;}
+            }
+          }
           if(terrain.streamBed?.(x,z,.28))continue;
           const front=kind==='BLOOM'?foregroundIvory(x,z):0.;
-          if(i>=count&&front<.24)continue;
+          if(kind==='BLOOM'&&i>=count&&front<.24)continue;
           const q=sample(x,z);
+          const woodIndex=woods?((x-bx)*woodScale|0)+woodSide*((z-bz)*woodScale|0):-1;
+          if(infill) {
+            // Short sedge/fescue follows light and moisture: unbroken crown
+            // shade, trodden paths and the stony brook retain exposed earth.
+            if(q.wood<.29||q.occlusion>.81||q.bare>.69||(terrain.pathCore?.(x,z)??0)>.17)continue;
+            if(x>-121&&x< -73&&terrain.streamAt) {
+              const water=terrain.streamAt(z);
+              if(water?.gate>.12&&Math.abs(x-water.x)<water.half+5.25)continue;
+            }
+            const shade=1.-cubic(.38,.82,q.occlusion);
+            const colony=cubic(.14,.66,q.light);
+            const recovery=cubic(.29,.64,q.wood)*shade*(.52+.48*cubic(.27,.65,q.moist))
+              *(.42+.58*colony)*(1.-cubic(.33,.69,q.bare));
+            if(rng()>recovery)continue;
+          }
+          if(slot>=0) {
+            // No infill into deep canopy litter, strongly eroded earth, or
+            // the stony brook. Cool dapple and both grassy shoulders qualify.
+            if(q.bare>=.86 || (q.wood>.58&&q.occlusion>.81))continue;
+            const recovery=(.43+.46*q.woodGap+.48*q.shoulder+.28*cubic(.09,.50,q.bare))*
+                           (1.-cubic(.56,.86,q.bare));
+            if(rng()>recovery)continue;
+          }
           if(config.lowWeave) {
             // A separate fan of younger, shorter, tangled leaves around the
             // roots. The upper canopy can bend without opening a hole to soil.
-            if(rng()>Math.min(1.,q.vigour*.968+.49*q.woodGap)) continue;
+            if(!infill&&rng()>Math.min(1.,q.vigour*.968+.49*q.woodGap+.075*q.shoulder)) continue;
+            if(woodIndex>=0)woodSeats[woodIndex]++;
+            if(slot<0&&!infill)seated[((x-bx)*fillSide/tile|0)+fillSide*((z-bz)*fillSide/tile|0)]=1;
             const n=3+Math.floor((max-2)*rng());
             const a0=q.heading+2.55*(rng()-.5);
             const tone=.61+.37*rng();
-            const baseLength=q.growth*(.354+.342*rng())*mix(1.,q.bladeHeight,.56);
+            const baseLength=q.growth*(.354+.342*rng())*mix(1.,q.bladeHeight,.56)*(infill?.87:1.);
             for(let j=0;j<n;j++) {
               const a=a0+(.26+.74*(1.-q.laid))*(j-n*.5)*1.01+.5*rng();
               const c=Math.cos(a),s=Math.sin(a);
@@ -2404,6 +2546,7 @@ void main() {
             }
           } else if (kind==='ARCH') {
             if(rng()>q.vigour*(1.-.67*q.wood)+.28*q.woodGap) continue;
+            if(slot<0)seated[((x-bx)*fillSide/tile|0)+fillSide*((z-bz)*fillSide/tile|0)]=1;
             // The crest of a real tussock carries two or three blades
             // swept in the same direction. Keep this sparse physical
             // layer between 3–18 m so the intermediate field does not
@@ -2528,12 +2671,13 @@ void main() {
                    rng(),q.occlusion,q.light,ripe,rng());
             }
           } else if (kind==='SWARD') {
-            if(rng()>Math.min(1.,q.vigour*1.07+(config.texture?.28:.42)*q.woodGap)) continue;
+            if(!infill&&rng()>Math.min(1.,q.vigour*1.07+(config.texture?.28:.42)*q.woodGap)) continue;
+            if(woodIndex>=0)woodSeats[woodIndex]++;
             const a=rng()*TAU, c=Math.cos(a),s=Math.sin(a);
             const distant=!!config.texture;
             const w=(.39+.32*rng())*scale*mix(1.,q.bladeWidth,distant?.29:.48);
             const heightGain=mix(1.,q.bladeHeight,distant?.58:.93);
-            const h=Math.min(.87,(.88+.52*rng())*q.growth*(1.-.23*q.laid)*heightGain);
+            const h=Math.min(.87,(.88+.52*rng())*q.growth*(1.-.23*q.laid)*heightGain)*(infill?.91:1.);
             const slope=height(x+c*w*.5,z+s*w*.5)-height(x-c*w*.5,z-s*w*.5);
             const tone=.79+.41*rng();
             const bright=q.bladeSun*(distant?.093:.235);
@@ -2550,6 +2694,7 @@ void main() {
             emit(x,height(x,z)-.026,z,h,c,s,w,slope,tone*(.92+.19*q.dry+.65*bright+.192*fresh),
                  tone*(1.+bright+.419*fresh),q.laid,rng(),q.occlusion,
                  .22+.78*q.light,panel,q.heading+(rng()-.5)*1.32);
+            if(occupancy)occupancy[Math.floor((x-bx)*binScale)+fillBins*Math.floor((z-bz)*binScale)]++;
           } else {
             const flower=kind==='BLOOM';
             const abundance=flower
@@ -2729,7 +2874,7 @@ void main() {
     const atlas=makeAtlas(T,low);
     // Fewer, coarser strokes remain upright after mip reduction, rather
     // than being averaged into the horizontal rim of a single tall strip.
-    const distantAtlas=makeAtlas(T,true,true);
+    const distantAtlas=makeAtlas(T,true,true,!low&&!mid);
     bundleMips(atlas,distantAtlas);
     // Raking views can undersample the vertical shape of an oblique tuft.
     // Keep fine silhouette along its long axis using the existing mip chain.
@@ -2785,7 +2930,7 @@ void main() {
       scale:quality(1.,1.13,1.26),order:2,focus:quality(5.72,1.48,0),fullDetail:quality(4.62,undefined,undefined),
       detail:low?null:ribbon(false,true)},ribbon(false));
     layer({kind:'BLADE',label:'young meadow grass',size:quality(2.5,2.5,2.5),
-      lowWeave:true,max:quality(7,6,6),salt:63279,density:quality(58,39,25),
+      lowWeave:true,woodFill:quality(.33,.40,.48),max:quality(7,6,6),salt:63279,density:quality(58,39,25),
       inner:quality(2.62,2.0,1.42),outer:quality(4.98,3.98,3.28),
       scale:quality(1.,1.16,1.33),order:2},undergrass());
     if(budget.arches!==false)layer({kind:'ARCH',label:'crossing flag leaves',
@@ -2820,10 +2965,10 @@ void main() {
     // Fill the gaps between geometric tufts with more of the same seeded
     // cards. Only the candidate budget grows; habitat, height and reach do not.
     layer({kind:'SWARD',label:'mixed sward',size:quality(8,8,7),max:1,salt:6718,
-      density:quality(21.3,16.,12.8),inner:quality(18,13,10),outer:quality(28,22.5,17),
+      density:quality(21.3,16.,12.8),woodFill:quality(.50,.63,.74),inner:quality(18,13,10),outer:quality(28,22.5,17),
       start:quality(1.68,1.1,.60),end:quality(4.02,3.44,2.73),scale:quality(1.,1.11,1.23),order:3},mat());
     layer({kind:'SWARD',texture:distantAtlas,label:'outer meadow',size:quality(17,15,12),max:1,salt:48357,
-      density:quality(6.95,5.42,4.1),inner:quality(56,44,32),outer:quality(78,66,50),
+      density:quality(6.95,5.42,4.1),infill:quality(1.42,.40,0),inner:quality(62,46,32),outer:quality(87,68,50),
       start:quality(11,7.8,5),end:quality(23,16.4,12),scale:quality(.96,1.10,1.27),order:4},mat());
     const clip=new T.Matrix4(),lastClip=new T.Matrix4(),frustum=ctx.camera.isCamera?new T.Frustum():null;
     let time=0,px=Infinity,pz=Infinity,revision=ctx.viewRevision;

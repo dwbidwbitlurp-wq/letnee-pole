@@ -14,8 +14,8 @@
   function rng(n) { return () => {n=(n+0x9e3779b9)|0;let v=Math.imul(n^(n>>>16),0x21f0aaad);v=Math.imul(v^(v>>>15),0x735a2d97);return ((v^(v>>>15))>>>0)/4294967296;}; }
   const Y=[0,1,0],X=[1,0,0];
   const palette={twig:[81,71,44],greenTwig:[90,91,48],oldTwig:[87,54,46],
-    leaf:[63,86,38],lightLeaf:[75,98,43],youngLeaf:[83,103,48],calyx:[83,87,46],
-    fruit:[[32,26,34],[58,29,39],[102,41,43],[85,79,48]]};
+    leaf:[63,88,40],lightLeaf:[78,106,46],youngLeaf:[91,119,51],calyx:[94,93,43],
+    fruit:[[41,32,50],[97,38,61],[142,57,51],[119,116,67]]};
   const linear=Array.from({length:256},(_,i)=>{const s=i/255;return s<=.04045?s/12.92:((s+.055)/1.055)**2.4;});
   // A single small, mipmapped cuticle for the real leaflets. Central and
   // lateral veins follow each blade's own longitudinal coordinate. Cane and
@@ -44,9 +44,47 @@
     const tex=new T.DataTexture(delta,n,n,T.RGBAFormat);tex.name='Bramble / leaflet cuticle';
     tex.magFilter=T.LinearFilter;tex.minFilter=T.LinearMipmapLinearFilter;tex.generateMipmaps=true;tex.needsUpdate=true;return tex;
   }
+  // The cuticle below is specific to the fruiting rose-family leaves. It
+  // has an off-axis primary rib, tapered secondaries and a tiny reticulum,
+  // rather than a contrast boost or a change to the seedhead material.
+  function brambleCuticle(T){
+    const n=256,data=new Uint8Array(n*n*4),R=rng(0x56de5459);
+    const bell=(a,w)=>Math.exp(-((a/w)**2));
+    for(let i=0;i<n;i++)for(let j=0;j<n;j++){
+      const index=(i*n+j)*4;
+      if(j<5||i<5||j>=n-5||i>=n-5){data.fill(255,index,index+4);continue;}
+      const t=clamp((i/(n-1)-.035)/.93),u=(j/(n-1)-.5)/.46;
+      const v=u+.033*sin(t*8.6)*sin(Math.PI*t),off=Math.abs(v);
+      const rib=bell(v,.014+.025*(1-t));
+      const groove=bell(v+.043*(1-t),.021+.025*(1-t));
+      let major=0,side=0,puckers=0;
+      for(let k=0;k<8;k++){
+        // Each side diverges upward toward a tooth and is staggered a
+        // little rather than mirrored through the midrib.
+        const origin=.045+k*.106+.010*sin(k*2.7)+(v>0?.015:-.004)*sin(2.2+k*1.6);
+        const d=t-origin-(.11+.073*(1-origin))*(.21*off+.79*off**1.50);
+        const f=clamp(1.09-.68*off),g=.006+.007*(1-off);
+        major+=f*bell(d,g);
+        side+=f*bell(d-.025-.007*sin(k*3.48),g*.83)*bell(off-.56,.41);
+        puckers+=.053*bell(d-.014,g*1.42)-.043*bell(d+.041,g*2.10);
+      }
+      const net=sin(110*t+17*sin(v*4.8))*sin(76*v+5.6*sin(t*21.4));
+      const facets=.035*sin(t*27+off*11)*sin(16*v-2.22)+.032*sin(t*11-6.3*u);
+      const value=.70+.074*(1-off)+.29*rib-.100*groove+.23*major+.099*side+puckers
+        +.040*net+.048*(R()-.5)+facets;
+      const edge=clamp((off-.63)/.37);
+      data[index]=Math.round(255*clamp(value+.052*rib+.040*major-.020*edge));
+      data[index+1]=Math.round(255*clamp(value+.042+.021*major-.016*edge));
+      data[index+2]=Math.round(255*clamp(value-.112*rib-.065*major-.02*edge));
+      data[index+3]=255;
+    }
+    const tex=new T.DataTexture(data,n,n,T.RGBAFormat);tex.name='Bramble / palmate cuticle';
+    tex.magFilter=T.LinearFilter;tex.minFilter=T.LinearMipmapLinearFilter;tex.generateMipmaps=true;
+    tex.needsUpdate=true;return tex;
+  }
   function shoot(T,seed,low) {
     const R=rng(seed), leafR=rng(seed^0x592734), fruitR=rng(seed^0x51e9bace);
-    const pos=[],colour=[],uv=[],indices=[];
+    const pos=[],colour=[],uv=[],indices=[],ripe=[];
     function vertex(p,rgb,gain=1,u=.007,v=.007) {
       pos.push(...p);uv.push(u,v);
       for(const ch of rgb)colour.push(linear[Math.min(255,Math.max(0,Math.round(ch*gain)))]);
@@ -70,49 +108,69 @@
     // Each leaflet has its own pointed tip, a lifted off-axis rib and a
     // crimped margin. Three leaflets on fertile laterals; five on new canes.
     function leaflet(start,az,len,w,lift,bend,roll,rgb,gain) {
-      const D=[cos(az),0,sin(az)],S=[sin(az),0,-cos(az)],K=low?5:12,curve=(leafR()-.5)*.24*len;
-      const root=vertex(start,rgb,gain*.85,.5,.035);let prev=null;
+      const D=[cos(az),0,sin(az)],S=[sin(az),0,-cos(az)],K=low?9:24;
+      const curve=(leafR()-.5)*.24*len,phase=leafR()*TAU,widthVar=.88+.23*leafR();
+      const columns=low?[-1,0,1]:[-1,-.38,0,.38,1],C=columns.length;
+      const toothRows=low?4:11;
+      const root=vertex(start,rgb,gain*.78,.5,.035);let prev=null;
       for(let j=1;j<K;j++) {
         const t=j/K,mid=add(add(start,D,len*t),S,curve*sin(Math.PI*t));
         mid[1]+=len*(lift*t+bend*t*(1-t));
-        const width=w*Math.pow(sin(Math.PI*Math.pow(t,.91)),.89);
-        const rib=width*(.12+.09*sin(Math.PI*t));
+        const shape=Math.pow(sin(Math.PI*Math.pow(t,.79)),.91)*(1.12-.25*t),width=w*shape*widthVar;
         const row=[];
-        for(let side=-1;side<=1;side++){
-          const inset=side&&j%2===0?.9:1,leaf=add(mid,S,side*width*inset);
-          leaf[1]+=(side===0?rib:side*roll*width+(.07*sin(t*18+side*2)-.09)*width);
-          if(side&&j%2) {leaf[0]+=D[0]*len*.019; leaf[2]+=D[2]*len*.019;}
-          row.push(vertex(leaf,rgb,gain*(side===0?1.13:side===1?.96:.92)*(.83+.17*t),.5+.46*side,.035+.93*t));
+        for(const z of columns){
+          const side=Math.sign(z),along=Math.abs(z);
+          // A narrow forward tip and shallow gullet per tooth. The left
+          // and right edge diverge slightly across the compound leaflet.
+          const f=toothRows*t+.17*z+.13*sin(5.1*t+phase+z);
+          const serration=(f-Math.floor(f))<.51?1.00:.88;
+          const h=along===1?(low?.44+.56*serration:serration):1.;
+          const leaf=add(mid,S,z*width*h*(1+side*.093*sin(t*7.+phase)));
+          const wash=.095*sin(t*16.8+side*2.61+phase);
+          leaf[1]+=width*(.23*(1-along)**1.43+z*roll-.13*along*along+
+            wash*along*(.37+.63*along));
+          if(along===1&&serration===1){leaf[0]+=D[0]*len*.014;leaf[2]+=D[2]*len*.014;}
+          const tone=(.90+.10*t)*(1.04+.095*(1-along)-.085*along+.044*sin(t*10+side+phase));
+          row.push(vertex(leaf,rgb,tone*gain,.5+.46*z,.035+.93*t));
         }
-        if(prev){for(let q=0;q<2;q++)indices.push(prev[q],row[q],prev[q+1],row[q],row[q+1],prev[q+1]);}
-        else indices.push(root,row[0],row[1],root,row[1],row[2]);
+        for(let q=0;q<C-1;q++){
+          if(prev)indices.push(prev[q],row[q],prev[q+1],row[q],row[q+1],prev[q+1]);
+          else indices.push(root,row[q],row[q+1]);
+        }
         prev=row;
       }
       const tip=add(start,D,len);tip[1]+=len*lift;
-      const tipI=vertex(tip,rgb,gain*1.03,.5,.965);
-      indices.push(prev[0],tipI,prev[1],prev[1],tipI,prev[2]);
+      const tipI=vertex(tip,rgb,gain*.89,.5,.965);
+      for(let q=0;q<C-1;q++)indices.push(prev[q],tipI,prev[q+1]);
     }
     function leafNode(node,d,age,count) {
       const R=leafR, rise=.16+.55*R(), length=.088+.043*R();
-      const joint=add(node,[cos(d),rise,sin(d)],.034+.023*R());
+      const joint=add(node,[cos(d),rise,sin(d)],.035+.026*R());
       const rgb=age>.79?palette.youngLeaf:age>.38?palette.lightLeaf:palette.leaf;
-      const gain=.78+.30*R();tube([node,joint],.0027,.00155,palette.greenTwig,3);
-      const offsets=count===5?[-1.88,-1.00,0,.98,1.81]:[-1.05,0,1.03];
+      const gain=.95+.26*R(),petiole=[node,add(add(node,diff(joint,node),.42),[0,-.7,0],.004),joint];
+      tube(petiole,.0025,.0013,palette.greenTwig,low?3:4);
+      const offsets=count===5?[-1.88,-1.00,0,.98,1.81]:[-1.13,0,1.09];
       for(const a of offsets){
-        const main=a===0,sz=main?1:(.71+.15*R())*(Math.abs(a)>1.5?.71:1);
+        const main=a===0,sz=main?1.07:(.76+.15*R())*(Math.abs(a)>1.5?.76:1);
         let az=d+a+(R()-.5)*.28,g=length*sz*(.92+.19*R());
-        const lift=.12+.31*R()-.29*Math.abs(a)*.5-.43*(1-age);
-        leaflet(joint,az,g,g*(.245+.065*R()),lift,.29+.30*R(),(R()-.5)*.73,rgb,gain*(.95+.12*R()));
+        const lift=.05+.45*R()-.34*Math.abs(a)*.53-.42*(1-age);
+        leaflet(joint,az,g,g*(.274+.083*R()),lift,.29+.30*R(),(R()-.5)*.95,rgb,gain*(.95+.12*R()));
       }
     }
     // Not red spheres: a dark receptacle carries uneven, joined drupelet
     // caps. Their shaded creases and raised shoulders still read when crouching.
-    function berry(p,r,ripeness,yaw) {
+    function berry(p,r,ripeness,yaw,slot) {
       const R=rng(Math.floor(fruitR()*4294967296)), colour=palette.fruit[ripeness];
-      const peel=(p,rgb,gain=1)=>vertex(p,rgb,gain,rgb===colour?.993:.007,.007);
+      // A negative V encodes only the individual ripe fruit, not its calyx
+      // or stalk. The clamped texture border still supplies neutral albedo.
+      const peel=(p,rgb,gain=1)=>vertex(p,rgb,gain,rgb===colour?.993:.007,
+        rgb===colour && ripeness===0?-(slot+1):.007);
       const ry=r*(1.12+.23*R());
       const c=add(p,[.10*cos(yaw),-1,.10*sin(yaw)],ry*.94);
-      const along=(x,y,z)=>[c[0]+x*r,c[1]+y*ry,c[2]+z*r];
+      if(ripeness===0)ripe.push({slot,x:c[0],y:c[1],z:c[2]});
+      // Shoulders are a little broader at the stalk; lower fruitlets taper
+      // along the receptacle rather than describing a uniform raspberry ball.
+      const along=(x,y,z)=>[c[0]+x*r*(1+.12*y),c[1]+y*ry,c[2]+z*r*(1+.11*y)];
       const inset=.89,sides=low?6:8,rows=[];
       const top=peel(along(0,inset,0),colour,.83),base=peel(along(0,-inset,0),colour,.66);
       for(let k=1;k<=3;k++){
@@ -125,18 +183,19 @@
         const k=(j+1)%sides;indices.push(top,rows[0][k],rows[0][j],base,rows[2][j],rows[2][k]);
       }
       ringJoin(rows[0],rows[1]);ringJoin(rows[1],rows[2]);
-      const n=low?12:21,edges=low?5:6;
+      const n=low?14:31,edges=low?5:7;
       for(let j=0;j<n;j++){
         const y=1-2*(j+.5)/n,a=yaw+2.39996323*j,rad=Math.sqrt(1-y*y),normal=[rad*cos(a),y,rad*sin(a)];
         const u=unit(cross(Math.abs(y)>.94?X:Y,normal)),v=cross(normal,u),rim=[],shoulder=[];
-        const wide=(low?.48:.40)*(.92+.20*R()),gain=.90+.18*R();
+        const wide=(low?.46:.323)*(.88+.21*R()),gain=.82+.29*R()+.048*normal[1];
+        const collar=1.-.15*Math.abs(normal[1]);
         const bulge=low?1.01:1.04;
         for(let h=0;h<edges;h++){
-          const angle=TAU*h/edges+j*.81,off=add(scale(u,wide*cos(angle)),v,wide*sin(angle));
-          let q=add(scale(normal,.865),off);rim.push(peel(along(q[0],q[1],q[2]),colour,gain*.76));
-          if(!low){q=add(scale(normal,bulge),off,.57);shoulder.push(peel(along(q[0],q[1],q[2]),colour,gain*1.07));}
+          const angle=TAU*h/edges+j*.81,off=add(scale(u,wide*cos(angle)*collar),v,wide*sin(angle));
+          let q=add(scale(normal,.865),off);rim.push(peel(along(q[0],q[1],q[2]),colour,gain*.725));
+          if(!low){q=add(scale(normal,bulge),off,.57);shoulder.push(peel(along(q[0],q[1],q[2]),colour,gain*1.12));}
         }
-        const tip=scale(normal,1.075),tipI=peel(along(tip[0],tip[1],tip[2]),colour,gain*1.13);
+        const tip=add(scale(normal,low?1.06:1.101),u,.018*sin(j*2.39)),tipI=peel(along(tip[0],tip[1],tip[2]),colour,gain*1.21);
         if(!low)ringJoin(rim,shoulder);
         const edge=low?rim:shoulder;for(let h=0;h<edges;h++)indices.push(edge[h],edge[(h+1)%edges],tipI);
       }
@@ -152,7 +211,7 @@
     const nCane=3;let bunches=0,fruitCount=0;
     for(let b=0;b<nCane;b++){
       const fertile=b!==1,a=b*2.39+(.7*R()-.35),rad=.41+.25*R();
-      const lean=[cos(a),0,sin(a)],side=[-sin(a),0,cos(a)],base=[.09*(R()-.5),-.025,.11*(R()-.5)],hh=b===0?.68+.19*R():.43+.28*R();
+      const lean=[cos(a),0,sin(a)],side=[-sin(a),0,cos(a)],base=[.09*(R()-.5),-.025,.11*(R()-.5)],hh=b===0?.85+.24*R():.60+.35*R();
       const end=(b===1?.64:.81)+.13*R(),sweep=(R()-.5)*.51;
       const arc=t=>{const p=add(add(base,lean,rad*(.16*t+.84*t*t)),side,sweep*t*(1-t));p[1]+=hh*(t*(2.40-1.42*t)-Math.pow(t,3)*(.99-end));return p;};
       tube([0,.17,.35,.55,.72,.87,1].map(arc),.0067,.0025,b===1?palette.greenTwig:palette.oldTwig,low?3:5);
@@ -173,20 +232,23 @@
         const base=arc(t),lateral=.07+.085*R();
         const top=add(base,[cos(d),.53+.47*R(),sin(d)],lateral);
         tube([base,top],.0042,.0027,palette.twig,low?3:4);
-        leafNode(top,d,t,fertile?3:5);
-        if(j%2===1)leafNode(add(base,diff(top,base),.57),d+2.13,t*.89,3);
+        leafNode(top,d,t,!fertile||j<=1?5:3);
+        if(j%2===1||(!fertile&&j===2))
+          leafNode(add(base,diff(top,base),.46+.085*(j%2)),d+1.92,t*.87,3);
         if(fertile&&(j===2||j===3)){
           const stem=add(top,[cos(d+.87),.43,sin(d+.87)],.048+.025*R());
           tube([top,stem],.0023,.0015,palette.greenTwig,3);
-          const nFruit=2+(j===3&&b===0?1:0),phase=R()*TAU,ripeness=R();
+          const nFruit=j===3?4:3,phase=R()*TAU,ripeness=R();
           for(let f=0;f<nFruit;f++){
-            const yaw=phase+f*2.48,drop=.019+.027*R();
-            const hang=add(stem,[cos(yaw),-.21,sin(yaw)],.017+.017*R());
+            const yaw=phase+f*2.48,drop=.022+.040*R()+.015*(f===0);
+            const hang=add(stem,[cos(yaw),-.21,sin(yaw)],.026+.023*R());
             const end=add(hang,[.21*cos(yaw),-1,.21*sin(yaw)],drop);
             tube([stem,hang,end],.00145,.00105,palette.greenTwig,3);
             const stage=clamp(ripeness+.45*(R()-.5)+.2*(f-1));
-            const k=stage<.41?0:stage<.59?1:stage<.83?2:3;
-            const size=(k===3?.0088:.0114)*(.89+.22*R());berry(end,size,k,yaw);fruitCount++;
+            // The terminal flower sets first. Adjacent berries on one
+            // lateral can still be red or green when the terminal is ripe.
+            const k=j===3&&f===0?0:stage<.39?0:stage<.60?1:stage<.82?2:3;
+            const size=(k===0?.014:k===3?.0092:.0118)*(.90+.20*R());berry(end,size,k,yaw,fruitCount++);
           }bunches++;
         }
       }
@@ -198,7 +260,7 @@
     }
     const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
     g.setAttribute('color',new T.Float32BufferAttribute(colour,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.setIndex(indices);g.computeVertexNormals();g.computeBoundingSphere();g.boundingSphere.radius+=.04;
-    g.userData={fruitCount,bunches};return g;
+    g.userData={fruitCount,bunches,ripe};return g;
   }
   // Straw-coloured foxtail heads over small leafy regrowth. The glossy part
   // of the berry material is deliberately not used here: dry grains and
@@ -489,11 +551,20 @@
   }
   function stands(terrain) {
     const R=rng(0x1290b3cc),out=[];
-    function put(x,z,hero=false){
+    function put(x,z,hero=false,patch=0){
       const f=terrain.forest(x,z), wet=terrain.humidity(x,z), roll=R(),a=R()*TAU,s=.83+.36*R(),kind=Math.floor(3*R());
-      if(terrain.streamBed?.(x,z,.15))return;
+      if(terrain.streamBed?.(x,z,patch?1.18:.15))return;
       if(!hero&&(f<.014||f>.94||wet<.15||roll>.74))return;
-      out.push({x,z,y:terrain.height(x,z)-.014,angle:a,s,kind});
+      // Leave space for the actual crown overhang where tread and roots
+      // have been authored. Use the same rule for older scattered canes.
+      if(terrain.pathCore&&x>85&&x<147&&z>-36&&z<6){
+        if(terrain.pathCore(x,z)>.05)return;
+        for(let i=0;i<12;i++){
+          const a=i*TAU/12;
+          if(terrain.pathCore(x+1.23*cos(a),z+1.23*sin(a))>.05)return;
+        }
+      }
+      out.push({x,z,y:terrain.height(x,z)-.014,angle:a,s:patch?s*patch:hero?s*1.13:s,kind});
     }
     // Two naturally broken, accessible pockets in the actual sunlit borders
     // of the placed trees. Neither is in the open meadow or facing the sky.
@@ -504,38 +575,119 @@
       if(R()>.52)continue;put(px,pz);
       if(R()<.33)put(px+.6+R()*1.2,pz+1.5*(R()-.5));
     }
+    // A few sunlit fruiting canes on the approach to the flowering edge.
+    // Append after the seeded forest pass so existing wild roots stay put.
+    put(-33.30,-79.30,true);put(-32.71,-80.28,true);put(-37.12,-80.03,true);
+    put(-4.38,-105.30,true);
+    // Small colonies anchor to sunny interruptions instead of forming a
+    // ring around the player or filling the reference meadow at large.
+    for(const [x,z,height] of [
+      [89.60,-1.69,1.08],[88.95,-2.62,.92],[89.49,-3.18,.74], // east entrance, #2
+      [95.83,-7.07,.91],[96.72,-8.06,1.04],[97.55,-8.75,.79], // right shoulder, #8
+      [99.00,-16.00,1.02],[98.06,-16.80,.81],[98.93,-17.20,.70], // deeper trail clearing
+      [104.50,-17.62,.89],[105.47,-17.03,.72], // small dappled fork
+      [8.49,-129.53,.92],[7.54,-130.48,1.05],[8.62,-131.05,.82], // next ridge, past #4
+      [-85.65,-99.20,.88],[-84.35,-99.66,1.02],[-84.68,-101.04,.76] // dry upper brook shoulder
+    ])put(x,z,true,height);
     return out;
   }
   function build(ctx) {
     const {THREE:T,scene,terrain,camera}=ctx,low=ctx.quality==='low',list=stands(terrain),bins=new Map(),cell=16;
     for(const o of list){const k=Math.floor(o.x/cell)+1024*Math.floor(o.z/cell);let b=bins.get(k);if(!b)bins.set(k,b=[]);b.push(o);}
     const group=new T.Group();group.name='Woodland edge / fruiting bramble';scene.add(group);
-    const texture=leafSurface(T);
-    const mat=new T.MeshPhongMaterial({map:texture,bumpMap:low?null:texture,bumpScale:.00125,vertexColors:true,side:T.DoubleSide,shininess:20,specular:0x353a30});
+    const edgeTexture=leafSurface(T),texture=brambleCuticle(T);
+    const mat=new T.MeshPhongMaterial({map:texture,bumpMap:low?null:texture,bumpScale:.00175,vertexColors:true,side:T.DoubleSide,shininess:20,specular:0x353a30});
     const uTime={value:0};
     mat.onBeforeCompile=shader=>{
       shader.uniforms.uThicketTime=uTime;
       // Gloss belongs to the convex fruitlets, not their paper-like sepals.
       // Both regions use neutral albedo texels in the same tiny atlas.
-      shader.fragmentShader=shader.fragmentShader.replace('#include <specularmap_fragment>',`#include <specularmap_fragment>
+      shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+        // Fine, pale hairs mute the blue-green reverse of a turned leaflet.
+        float leaflet=step(.024,vMapUv.y)*(1.-step(.977,vMapUv.y))
+          *step(.028,vMapUv.x)*(1.-step(.973,vMapUv.x));
+        if(!gl_FrontFacing && leaflet>.5)
+          diffuseColor.rgb=diffuseColor.rgb*vec3(.85,1.055,1.22)+vec3(.012,.017,.013);`)
+        .replace('#include <specularmap_fragment>',`#include <specularmap_fragment>
         float closeSheen = 1.-smoothstep(6.25,36.,dot(vViewPosition,vViewPosition));
-        specularStrength *= .15 + closeSheen*(.11 + .66 * step(.975,vMapUv.x) * (1.-step(.025,vMapUv.y)));`);
-      shader.vertexShader='uniform float uThicketTime;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+        float fruitCuticle=step(.975,vMapUv.x)*(1.-step(.025,vMapUv.y));
+        specularStrength *= .12 + closeSheen*(.14 + 1.24*fruitCuticle);`)
+        .replace('#include <lights_fragment_end>',`#include <lights_fragment_end>
+          // Skylight stays visible around a dark ripe fruitlet without
+          // bleaching its base colour or turning every lobe into a highlight.
+          float skyGlaze=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),2.5);
+          reflectedLight.indirectSpecular+=fruitCuticle*closeSheen*skyGlaze
+            *vec3(.008,.010,.016)*(.54+.46*clamp(normal.y,0.,1.));
+          reflectedLight.indirectDiffuse+=leaflet*diffuseColor.rgb*(gl_FrontFacing?.030:.10);`);
+      shader.vertexShader='attribute float berryHarvestMask;\nuniform float uThicketTime;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
         #ifdef USE_INSTANCING
           vec2 shootRoot = instanceMatrix[3].xz;
           float sway = sin(uThicketTime*1.68 + dot(shootRoot,vec2(.27,.13)))
                      + .33*sin(uThicketTime*2.27+position.x*2.2+shootRoot.y*.33);
           transformed.xz += vec2(.010,.004)*position.y*position.y*sway;
+          // All triangle vertices on the picked fruit collapse to one point.
+          // Its cane, pedicel, reflexed sepals, and neighbours remain untouched.
+          if(uv.y < -.5 && berryHarvestMask>.5){
+            float taken=mod(floor(berryHarvestMask/exp2(-uv.y-1.)),2.);
+            if(taken>.5)transformed=vec3(0.);
+          }
         #endif`);
     };
     // Full fruit relief is resolvable within a few metres. The lean
     // version keeps the exact same canes, leaf crowns and fruit positions.
     const count=Math.max(1,list.length),variants=low?[0,1,2]:[0,1,2,3,4,5];
     const mesh=variants.map(i=>{const k=i%3,coarse=low||i>=3;
-      const m=new T.InstancedMesh(shoot(T,0xa2955bac+k*104729,coarse),mat,count);
+      const prototype=shoot(T,0xa2955bac+k*104729,coarse);
+      prototype.setAttribute('berryHarvestMask',new T.InstancedBufferAttribute(new Float32Array(count),1).setUsage(T.DynamicDrawUsage));
+      const m=new T.InstancedMesh(prototype,mat,count);
       m.count=0;m.name=(coarse?'Bramble stand ':'Bramble detail ')+k;m.receiveShadow=true;m.instanceMatrix.setUsage(T.DynamicDrawUsage);group.add(m);return m;
     });
-    const transform=new T.Object3D();let lastX=Infinity,lastZ=Infinity,lastFov=0;
+    const transform=new T.Object3D();let lastX=Infinity,lastZ=Infinity,lastFov=0,revision=0;
+    // The positions, rotations and fruit order are deterministic in both quality
+    // presets. Keep the harvest on the walk context, not on transient mesh slots.
+    const harvest=ctx.berryHarvest||(ctx.berryHarvest=new Set()),reachPick=2.2;
+    const ripe=mesh.slice(0,3).map(m=>m.geometry.userData.ripe);
+    for(const o of list){
+      o.rootId='bb:'+o.x.toFixed(4)+':'+o.z.toFixed(4)+':';o.mask=0;
+      if(harvest.size)for(const p of ripe[o.kind])if(harvest.has(o.rootId+p.slot))o.mask|=1<<p.slot;
+    }
+    function aim(origin,dir,take){
+      if(!origin||!dir||!Number.isFinite(origin.x+origin.y+origin.z))return null;
+      const len=Math.hypot(dir.x,dir.y,dir.z);if(!(len>1e-6&&Number.isFinite(len)))return null;
+      const ux=dir.x/len,uy=dir.y/len,uz=dir.z/len,reach2=reachPick*reachPick,guard=reachPick+1.6;
+      let winner=null,seed=null,wx=0,wy=0,wz=0,best=Infinity;
+      for(let j=Math.floor((origin.z-guard)/cell);j<=Math.floor((origin.z+guard)/cell);j++)
+        for(let i=Math.floor((origin.x-guard)/cell);i<=Math.floor((origin.x+guard)/cell);i++){
+          const row=bins.get(i+1024*j);if(!row)continue;
+          for(const o of row){
+            if((o.x-origin.x)**2+(o.z-origin.z)**2>guard*guard)continue;
+            const a=cos(o.angle),b=sin(o.angle);
+            for(const p of ripe[o.kind]){
+              if(o.mask&(1<<p.slot))continue;
+              const x=o.x+o.s*(a*p.x+b*p.z),y=o.y+o.s*p.y,z=o.z+o.s*(a*p.z-b*p.x);
+              const dx=x-origin.x,dy=y-origin.y,dz=z-origin.z,ds=dx*dx+dy*dy+dz*dz;
+              if(ds>reach2)continue;
+              const along=dx*ux+dy*uy+dz*uz;if(along<=.035)continue;
+              const perp=Math.max(0,ds-along*along),pad=.045+.115*along;
+              if(perp>pad*pad)continue;
+              const score=perp/(pad*pad)+.11*ds/reach2;
+              if(score<best){best=score;winner=o;seed=p;wx=x;wy=y;wz=z;}
+            }
+          }
+        }
+      if(!winner)return null;
+      const id=winner.rootId+seed.slot;
+      if(take){
+        winner.mask|=1<<seed.slot;harvest.add(id);
+        // Patch precisely the current instance attribute so a stationary hand
+        // does not need to turn or step to see fruit disappear.
+        if(winner.revision===revision&&winner.visibleMesh){
+          const attr=winner.visibleMesh.geometry.getAttribute('berryHarvestMask');
+          attr.setX(winner.instance,winner.mask);attr.addUpdateRange(winner.instance,1);attr.needsUpdate=true;
+        }
+      }
+      return {id,x:wx,y:wy,z:wz,count:1};
+    }
     // Use the terrain's broad, moving cloud field. Over these short viewing
     // distances a single bilinear sample suffices for all the local stands.
     const field=world.MeadowSky?.getCloudPattern?.(T)?.image;
@@ -544,14 +696,14 @@
       const i=Math.floor(u),j=Math.floor(v),px=(a,b)=>field.data[4*((a%w+w)%w+w*((b%h+h)%h))]/255;
       return mix(mix(px(i,j),px(i+1,j),u-i),mix(px(i,j+1),px(i+1,j+1),u-i),v-j);
     }:null;
-    const edge=buildEdge(ctx,texture,cover);
+    const edge=buildEdge(ctx,edgeTexture,cover);
     function update(dt,t){
       edge.update(t);
       uTime.value=ctx.reducedMotion?0:(Number.isFinite(t)?t:0);
       const {x,z}=camera.position,fov=camera.fov||58;
       if(cover)mat.color.setScalar(1.02-.18*cover(x,z,Number.isFinite(t)?t:0));
       if((x-lastX)**2+(z-lastZ)**2<.09&&Math.abs(fov-lastFov)<1)return;
-      lastX=x;lastZ=z;lastFov=fov;
+      lastX=x;lastZ=z;lastFov=fov;revision++;
       const zoom=Math.min(1.38,Math.max(1,58/fov)),reach=(low?26:35)*zoom,near=reach*(low?.67:.73),rr=reach*reach;
       for(const m of mesh)m.count=0;
       for(let iz=Math.floor((z-reach)/cell);iz<=Math.floor((z+reach)/cell);iz++)for(let ix=Math.floor((x-reach)/cell);ix<=Math.floor((x+reach)/cell);ix++){
@@ -565,13 +717,22 @@
           // Hysteresis prevents tiny creases alternating at the LOD border.
           const detailLimit=(o.detail?7.3:6.7)*zoom;
           o.detail=!low&&dd<detailLimit*detailLimit;
-          const m=mesh[o.kind+(low||o.detail?0:3)];m.setMatrixAt(m.count++,transform.matrix);
+          const m=mesh[o.kind+(low||o.detail?0:3)],index=m.count++;
+          m.setMatrixAt(index,transform.matrix);
+          m.geometry.getAttribute('berryHarvestMask').setX(index,o.mask);
+          o.visibleMesh=m;o.instance=index;o.revision=revision;
         }
       }
-      for(const m of mesh){m.visible=m.count>0;if(m.visible){m.instanceMatrix.needsUpdate=true;m.computeBoundingSphere();}}
+      for(const m of mesh){m.visible=m.count>0;if(m.visible){
+        const mask=m.geometry.getAttribute('berryHarvestMask');
+        mask.clearUpdateRanges();mask.addUpdateRange(0,m.count);mask.needsUpdate=true;
+        m.instanceMatrix.needsUpdate=true;m.computeBoundingSphere();
+      }}
     }
     update(0,0);
-    return {group,edge:edge.group,update,dispose(){edge.dispose();scene.remove(group);mesh.forEach(m=>{m.geometry.dispose();m.dispose();});texture.dispose();mat.dispose();}};
+    return {group,edge:edge.group,update,targetBerry:(origin,dir)=>aim(origin,dir,false),
+      pickBerry:(origin,dir)=>aim(origin,dir,true),get pickedCount(){return harvest.size;},
+      dispose(){edge.dispose();scene.remove(group);mesh.forEach(m=>{m.geometry.dispose();m.dispose();});texture.dispose();edgeTexture.dispose();mat.dispose();}};
   }
   world.MeadowBrambles={build};
 })(window);

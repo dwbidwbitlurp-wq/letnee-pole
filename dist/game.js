@@ -23,8 +23,10 @@
     {name: 'Под ветвями', x: 86.5, z: 1.2,  yaw: .732,   pitch: .328,  fov: 58},
     {name: 'Панорама',    x: 0,    z: 25,   yaw: -.270,  pitch: -.0066, fov: 57.6, tilt: .012},
     {name: 'Опушка',      x: -3,   z: -101, yaw: 0,      pitch: .21,  fov: 42},
-    {name: 'Ручей',       x: -101.8, z: -96, yaw: -.39, pitch: -.57, fov: 57},
-    {name: 'Цветущая опушка', x: -34, z: -76, yaw: -.255, pitch: -.17, fov: 56}
+    {name: 'Ручей',       x: -91, z: -88, yaw: .04, pitch: -.42, fov: 45},
+    {name: 'Цветущая опушка', x: -34, z: -76, yaw: -.255, pitch: -.17, fov: 56},
+    {name: 'Ежевика', x: -33.3, z: -77.95, yaw: -0.19883, pitch: -0.684464, fov: 42},
+    {name: 'Лесные тропы', x: 92.08, z: -4.43, yaw: -0.44, pitch: -0.31, fov: 57}
   ]);
   const sunVector = [-.44, .69, -.57];
 
@@ -960,6 +962,72 @@
     }
   }
 
+  // The bramble system owns the fruit, world-space reach test and deduplication.
+  // This layer owns only the pick gesture, contextual hint and current walk's basket.
+  class BerryGathering {
+    constructor(app) {
+      this.app=app;
+      this.nextScan=0;
+      const ui=app.el, make=tag=>document.createElement(tag);
+      const button=this.button=make('button');
+      button.type='button';
+      button.className='pill berry-pick';
+      button.hidden=true;
+      button.setAttribute('aria-keyshortcuts','E');
+      const key=make('kbd'); key.textContent='E'; key.setAttribute('aria-hidden','true');
+      button.append(key,document.createTextNode('Собрать ежевику'));
+      ui.stage.appendChild(button);
+      button.addEventListener('click',()=>this.pick());
+      const basket=this.basket=make('p');
+      basket.className='berry-basket for-webgl'; basket.hidden=true;
+      ui.help.appendChild(basket);
+      const pair=make('div'),action=make('dt'),shortcut=make('dd');
+      action.textContent='Собрать ежевику'; shortcut.textContent='E';
+      pair.append(action,shortcut); ui.help.querySelector('.for-keys').appendChild(pair);
+      ui.help.querySelector('.for-touch').appendChild(document.createTextNode(
+        ' На опушках коснитесь спелой ягоды или наведите на неё центр экрана и нажмите «Собрать ежевику».'));
+    }
+    active() {
+      const app=this.app;
+      return app.state==='playing'&&!app.panorama&&!app.isLoading&&!app.minimal&&!document.hidden&&!!app.ctx?.brambles;
+    }
+    show(present) {
+      if(this.button.hidden===!present) return;
+      this.button.hidden=!present;
+      this.app.el.stage.classList.toggle('berry-in-reach',present);
+    }
+    reset() { this.nextScan=0; this.show(false); }
+    // With pointer lock and the E key the ray goes straight through the
+    // viewfinder. An unlocked short tap uses the touched pixel instead.
+    ray(clientX,clientY) {
+      const {camera,el}=this.app, ray=this.direction||(this.direction=new T.Vector3());
+      if(!Number.isFinite(clientX)||!Number.isFinite(clientY)) return camera.getWorldDirection(ray);
+      const r=el.world.getBoundingClientRect();
+      if(!r.width||!r.height) return null;
+      const x=(clientX-r.left)/r.width,y=(clientY-r.top)/r.height;
+      if(x<0||x>1||y<0||y>1) return null;
+      return ray.set(x*2-1,1-y*2,.5).unproject(camera).sub(camera.position).normalize();
+    }
+    update(now) {
+      if(!this.active()||now<this.nextScan) return;
+      this.nextScan=now+.10;
+      this.show(!!this.app.ctx.brambles.targetBerry?.(this.app.camera.position,this.ray()));
+    }
+    pick(clientX,clientY) {
+      if(!this.active()) return false;
+      const {brambles}=this.app.ctx, direction=this.ray(clientX,clientY);
+      if(!direction||!brambles.pickBerry?.(this.app.camera.position,direction)) return false;
+      const label='Ежевики в корзине: '+brambles.pickedCount;
+      this.basket.textContent=label;
+      this.basket.hidden=false;
+      this.app.toast(label,1800);
+      // A neighbouring ripe berry can immediately replace the previous target.
+      this.reset();
+      this.update(this.app.worldTime);
+      return true;
+    }
+  }
+
   class Controls {
     constructor(app) {
       this.app=app;
@@ -1042,19 +1110,22 @@
         if(e.pointerType==='touch') app.setTouch(true);
         else if(e.pointerType==='mouse') app.setTouch(false);
         if(app.state==='ready' && e.button===0) { app.enter(); return; }
-        if(app.state!=='playing' || this.locked || e.button!==0) return;
+        if(app.state!=='playing' || e.button!==0) return;
+        if(this.locked) { app.gathering.pick(); return; }
         try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
         if(e.pointerType==='touch' && !app.panorama && e.clientX<innerWidth*.45 && this.stickFinger===null) {
           this.stickFinger=e.pointerId;
           this.stickOriginX=e.clientX;
           this.stickOriginY=e.clientY;
+          this.stickTapStart=performance.now(); this.mayStickTap=true;
           app.el.joystick.style.left=e.clientX+'px';
           app.el.joystick.style.top=e.clientY+'px';
           app.el.joystick.firstElementChild.style.transform='translate(0,0)';
           app.el.joystick.hidden=false;
         } else if(this.turnFinger===null) {
           this.turnFinger=e.pointerId;
-          this.turnX=e.clientX; this.turnY=e.clientY;
+          this.turnX=this.tapX=e.clientX; this.turnY=this.tapY=e.clientY;
+          this.tapTime=performance.now(); this.mayTap=true;
         }
       });
       canvas.addEventListener('pointermove',e=>{
@@ -1062,11 +1133,13 @@
         if(e.pointerId===this.stickFinger) {
           const x=e.clientX-this.stickOriginX, y=e.clientY-this.stickOriginY;
           const radius=Math.max(1,Math.hypot(x,y));
+          if(radius>8) this.mayStickTap=false;
           const gain=clamp((radius-4)/39,0,1)/radius;
           this.stickX=x*gain;
           this.stickY=y*gain;
           app.el.joystick.firstElementChild.style.transform='translate('+(this.stickX*40)+'px,'+(this.stickY*40)+'px)';
         } else if(e.pointerId===this.turnFinger) {
+          if(Math.hypot(e.clientX-this.tapX,e.clientY-this.tapY)>8) this.mayTap=false;
           const gain=e.pointerType==='touch'?1.88/Math.max(260,Math.min(innerWidth,innerHeight)):.0037;
           app.aim((e.clientX-this.turnX)*gain,(e.clientY-this.turnY)*gain);
           this.turnX=e.clientX; this.turnY=e.clientY;
@@ -1077,8 +1150,16 @@
           this.stickFinger=null;
           this.stickX=this.stickY=0;
           app.el.joystick.hidden=true;
+          if(e.type==='pointerup'&&this.mayStickTap&&performance.now()-this.stickTapStart<420&&
+              Math.hypot(e.clientX-this.stickOriginX,e.clientY-this.stickOriginY)<=8) app.gathering.pick(e.clientX,e.clientY);
+          this.mayStickTap=false;
         }
-        if(e.pointerId===this.turnFinger) this.turnFinger=null;
+        if(e.pointerId===this.turnFinger) {
+          this.turnFinger=null;
+          if(e.type==='pointerup'&&this.mayTap&&performance.now()-this.tapTime<420&&
+              Math.hypot(e.clientX-this.tapX,e.clientY-this.tapY)<=8) app.gathering.pick(e.clientX,e.clientY);
+          this.mayTap=false;
+        }
       };
       for(const type of ['pointerup','pointercancel','lostpointercapture']) canvas.addEventListener(type,stopPointer);
       canvas.addEventListener('wheel',e=>{
@@ -1090,8 +1171,8 @@
       },{passive:false});
       canvas.addEventListener('contextmenu',e=>e.preventDefault());
       const gameKeys=new Set(['KeyW','KeyS','KeyA','KeyD','ArrowLeft','ArrowRight','ArrowUp','ArrowDown',
-        'ControlLeft','ControlRight','ShiftLeft','ShiftRight','KeyC','KeyZ','KeyH','KeyM','KeyF','KeyP','Escape','Enter','Space',
-        'Digit1','Digit2','Digit3','Digit4','Digit5','Digit6','Numpad1','Numpad2','Numpad3','Numpad4','Numpad5','Numpad6']);
+        'ControlLeft','ControlRight','ShiftLeft','ShiftRight','KeyC','KeyE','KeyZ','KeyH','KeyM','KeyF','KeyP','Escape','Enter','Space',
+        'Digit1','Digit2','Digit3','Digit4','Digit5','Digit6','Digit7','Digit8','Numpad1','Numpad2','Numpad3','Numpad4','Numpad5','Numpad6','Numpad7','Numpad8']);
       document.addEventListener('keydown',e=>{
         if(!gameKeys.has(e.code) || e.altKey || e.metaKey || e.isComposing || app.state==='failed') return;
         if(app.state==='loading') {
@@ -1115,6 +1196,7 @@
         e.preventDefault();
         if(e.repeat) return;
         this.keys.add(e.code);
+        if(e.code==='KeyE') { app.gathering.pick(); return; }
         if(e.code==='KeyH') { app.minimal=!app.minimal; app.refresh(); return; }
         if(e.code==='KeyM') { app.toggleSound(); return; }
         if(e.code==='KeyF') { app.fullscreen(); return; }
@@ -1123,7 +1205,7 @@
           else app.showMenu();
           return;
         }
-        if(/^(Digit|Numpad)[1-6]$/.test(e.code)) {
+        if(/^(Digit|Numpad)[1-8]$/.test(e.code)) {
           app.goto(Number(e.code.slice(-1)));
           return;
         }
@@ -1369,6 +1451,7 @@
       this.frame=this.frame.bind(this);
       this.el.fullscreen.hidden=!document.fullscreenEnabled;
       this.el.stats.hidden=!this.debug;
+      this.gathering=new BerryGathering(this);
       this.controls=new Controls(this);
       this.setTouch(this.touch);
       this.bindUI();
@@ -1444,6 +1527,7 @@
       ui.compact.hidden=this.state!=='playing'||this.minimal||this.controls.locked;
       ui.actions.hidden=this.state!=='playing'||this.minimal||!this.touch||!!this.panorama;
       if(this.minimal||this.state!=='playing') ui.toast.hidden=true;
+      if(this.state!=='playing'||this.minimal||this.panorama) this.gathering.reset();
       if(this.state==='menu') {
         ui['menu-heading'].textContent=this.panorama?'Панорамы поля':this.beforeMenu==='playing'?'Пауза':'Летнее поле';
         const pending=this.quality!==this.pickedQuality();
@@ -1580,6 +1664,7 @@
     goto(view) {
       const pose=viewPresets[view-1];
       if(!pose||!this.walker||(this.panorama&&view>4)) return;
+      this.gathering.reset();
       this.currentView=view;
       this.ctx.viewNumber=view;
       this.ctx.viewRevision++;
@@ -1650,7 +1735,7 @@
       this.camera=new T.PerspectiveCamera(58,innerWidth/Math.max(1,innerHeight),.075,5500);
       this.walker=new Walker(this.camera,root.MeadowTerrain,this.reduce);
       this.ctx={THREE:T, camera:this.camera, mobile:this.mobile, player:this.walker.player,
-        terrain:root.MeadowTerrain, reducedMotion:this.reduce, viewRevision:0, viewNumber:this.currentView};
+        terrain:root.MeadowTerrain, reducedMotion:this.reduce, viewRevision:0, viewNumber:this.currentView, berryHarvest:new Set()};
       const options={
         antialias:!this.mobile||this.quality==='high', alpha:false, stencil:false, depth:true,
         powerPreference:'high-performance', preserveDrawingBuffer:false
@@ -1866,6 +1951,7 @@
       ctx.grass?.update?.(dt,t);
       ctx.creek?.update?.(dt,t);
       ctx.brambles?.update?.(dt,t);
+      this.gathering.update(t);
       this.fly.update(dt,t,this.state==='playing');
       this.glint.update(dt||1/60,t);
       if(this.state==='playing') this.audio?.update?.(dt,t);
@@ -1947,7 +2033,7 @@
 
   if(typeof document==='undefined' && typeof module==='object') {
     // The controller and geometry are also testable without a browser/GPU.
-    module.exports={supportsLegacy,Walk,Walker,Trunks,Daylight,SunGlint,Visitor,Controls,PixelBudget,Panorama,viewPresets,bounds,sunVector,ZERO};
+    module.exports={supportsLegacy,Walk,BerryGathering,Walker,Trunks,Daylight,SunGlint,Visitor,Controls,PixelBudget,Panorama,viewPresets,bounds,sunVector,ZERO};
     return;
   }
   new Walk().init();

@@ -869,6 +869,7 @@
     attribute vec4 treeTint;
     attribute float treeWidth;
     uniform vec4 uRadii;
+    uniform float uCrownBegin;
     uniform float uTime;
     uniform vec3 uEye;
     varying vec2 vUV;
@@ -877,6 +878,7 @@
     varying vec2 vLOD;
     varying vec4 vGlade;
     varying vec3 vWoodland;
+    varying float vFrameY;
     #ifdef COPPICE_PROXY
       varying float vCoppice;
     #endif
@@ -886,7 +888,8 @@
       vec2 from=treeRoot.xz-uEye.xz;
       float d=max(.001,length(from));
       float size=clamp(treeRoot.w,.65,1.17);
-      float blend=smoothstep(uRadii.z*.77*size,uRadii.z*size,d);
+      float end=uRadii.z*size;
+      float blend=smoothstep(uCrownBegin*end,end,d);
       if(d<5. || blend<.0002){
         gl_Position=vec4(3.,3.,3.,1.);
         return;
@@ -940,6 +943,7 @@
         atlas-=16.*vCoppice;
       #endif
       vUV=(vec2(mod(atlas,4.),3.-floor(atlas*.25))+uv)*.25;
+      vFrameY=uv.y;
       vLOD=vec2(blend,d);
       vec4 mvPosition=viewMatrix*vec4(wp,1.);
       gl_Position=projectionMatrix*mvPosition;
@@ -981,6 +985,7 @@
   const F_FAR=COMMON_FS+`
     varying vec4 vGlade;
     varying vec3 vWoodland;
+    varying float vFrameY;
     #ifdef COPPICE_PROXY
       uniform sampler2D uCoppice;
       varying float vCoppice;
@@ -997,6 +1002,10 @@
         vec4 stamp=texture2D(uMap,vUV,lodBias);
       #endif
 
+      // Every baked crown has a clear top margin. At wide mip levels the
+      // next row's opaque trunk can leak into it as a dark floating dash.
+      // Cut into that empty margin only; the bark at the foot stays intact.
+      if(vFrameY>.954)discard;
       // A low-resolution atlas tile can pick up a single broken stripe
       // from its neighbour's crown while the viewer crosses this band.
       // Resolve an empty gutter in UV space, never as pixels stuck to sky.
@@ -1007,6 +1016,15 @@
         if(min(border.x,border.y)<guard)discard;
       }
 
+      #ifdef RESOLVE_CROWNS
+        // The soft sample still owns the silhouette and handover. Only lift
+        // the baked leaf detail inside its opaque crown, with no new cards.
+        // A wide, nearby proxy can cover well over 100 pixels; the tiny
+        // crowns on the skyline must retain their prefiltered appearance.
+        vec2 du=dFdx(vUV),dv=dFdy(vUV);
+        float tilePixels=.25/max(.00001,sqrt(max(dot(du,du),dot(dv,dv))));
+        float large=smoothstep(57.,129.,tilePixels)*(1.-smoothstep(122.,216.,vLOD.y));
+      #endif
       float a=mix(.382,.301,smoothstep(82.,439.,vLOD.y))-.018*footprint;
       float coverage=1.;
       #ifdef COVERAGE
@@ -1090,6 +1108,33 @@
       float foot=1.-smoothstep(.16,.76,fract(4.*vUV.y));
       float shade=1.-smoothstep(.003,.055,outColor.g);
       outColor+=vec3(.0036,.0051,.0017)*nearEdge*(.39+.61*foot)*shade;
+      #ifdef RESOLVE_CROWNS
+        if(stamp.a>.48){
+          // Explicit derivatives are valid even after the alpha test. Use
+          // the finer reconstruction as a neutral, bounded luminance detail
+          // signal, not as a second mask, new pigment or brighter lighting.
+          float detailBand=mix(.32,1.58,large);
+          float detailGain=mix(.29,.93,large)*mix(1.,.51,footprint);
+          #ifdef HIGH_CROWN_ATLAS
+            // Resolve groups of leaves within the distant crown only
+            // when enough pixels are present. The broad atlas sample
+            // continues to own the holes and all sky-facing edges.
+            float grouped=smoothstep(153.,304.,vLOD.y)*smoothstep(4.5,23.,tilePixels);
+            float ridgeField=smoothstep(346.,604.,vLOD.y)*smoothstep(4.5,15.5,tilePixels);
+            detailBand+=.78*grouped+.42*ridgeField;
+            detailGain+=.68*grouped+.49*ridgeField;
+          #endif
+          float kernel=exp2(lodBias-detailBand);
+          #ifdef COPPICE_PROXY
+            vec4 crisp=vCoppice>.5?texture2DGradEXT(uCoppice,vUV,du*kernel,dv*kernel):texture2DGradEXT(uMap,vUV,du*kernel,dv*kernel);
+          #else
+            vec4 crisp=texture2DGradEXT(uMap,vUV,du*kernel,dv*kernel);
+          #endif
+          float detail=(crisp.g*stamp.a-stamp.g*crisp.a)/max(.012,stamp.g*crisp.a);
+          float strength=detailGain*smoothstep(.48,.79,stamp.a)*smoothstep(.49,.81,crisp.a);
+          outColor*=1.+strength*clamp(detail,-.39,.39);
+        }
+      #endif
     `+COVERAGE_END;
   function buildForest(ctx) {
     const {THREE:T,scene,camera,terrain}=ctx;
@@ -1135,9 +1180,13 @@
     const shootRange=max(12,focus+9,min(61,cfg.shoots??(low?19.1:36.8)));
     // The distant silhouette and the full spray share this radius so
     // extending the preferred crown never leaves an empty band between them.
-    const clusterRange=max(shootRange+(low?13:12),min(103,cfg.clusters??(low?40.5:65.5)));
+    const clusterRange=max(shootRange+(low?13:12),min(103,cfg.clusters??(low?40.5:101.5)));
+    // Keep the actual layered crown through the visually prominent mid-field.
+    // These two materials cross at one root-distance, not socket by socket.
+    // Economy keeps its prior start and end distances.
+    const crownBegin={value:low?.77:.864};
     const radii=new T.Vector4(focus,shootRange,clusterRange,min(shootRange,cfg.wood??(low?8.6:12.4)));
-    const clock={value:0}, shared={uCloud:{value:haze},uTime:clock,uRadii:{value:radii},uSun:{value:sun},uEye:{value:camera.position}};
+    const clock={value:0}, shared={uCloud:{value:haze},uTime:clock,uRadii:{value:radii},uCrownBegin:crownBegin,uSun:{value:sun},uEye:{value:camera.position}};
     function uniforms(slot,light=false) {
       const items=light?[T.UniformsLib.fog,T.UniformsLib.lights]:[T.UniformsLib.fog];
       return Object.assign(T.UniformsUtils.merge(items),shared,{uMap:{value:maps[slot]}},slot==='spray'?{uTerminal:{value:maps.terminal}}:{});
@@ -1145,7 +1194,7 @@
     const plane=new T.PlaneGeometry(1,1);
     const coverage=!!ctx.renderer.getContext().getContextAttributes()?.antialias;
     const material=keep(new T.ShaderMaterial({
-      defines:{...(coverage?{COVERAGE:1}:{}),...(low&&coverage?{SMOOTH_TRANSITION:1}:{}),...(maps.coppice?{COPPICE_PROXY:1}:{})},alphaToCoverage:coverage,
+      defines:{...(coverage?{COVERAGE:1}:{}),...(low&&coverage?{SMOOTH_TRANSITION:1}:{}),...(maps.coppice?{COPPICE_PROXY:1}:{}),...(ctx.renderer.capabilities.isWebGL2?(low?{RESOLVE_CROWNS:1}:{RESOLVE_CROWNS:1,HIGH_CROWN_ATLAS:1}):{})},alphaToCoverage:coverage,
       name:'Crown · distant sunlight',vertexShader:V_FAR,fragmentShader:F_FAR,side:T.DoubleSide,
       extensions:{derivatives:true}, // The frame gutter uses fwidth on the WebGL 1 path too.
       uniforms:{...uniforms('crown'),uCoppice:{value:maps.coppice||maps.crown}},fog:true
@@ -1577,6 +1626,7 @@
       attribute vec3 sprigBase;
     #endif
     uniform vec4 uRadii;
+    uniform float uCrownBegin;
     uniform vec3 uSun;
     uniform vec3 uEye;
     uniform float uTime;
@@ -1660,7 +1710,8 @@
         wp+=n*(bend*(.0041*f+.0047*life.y*wobble)*min(1.2,tall+.18));
         n=normalize(n+bend*(normalize(m[1])*(.085*f)+normalize(m[0])*(.131*wobble)));
       #else
-        float cut=smoothstep(.77*uRadii.z*span,uRadii.z*span,d);
+        float end=uRadii.z*span;
+        float cut=smoothstep(uCrownBegin*end,end,d);
         #ifdef WOOD
           float transfer=smoothstep(0.69*uRadii.w*span,uRadii.w*span,d);
         #else

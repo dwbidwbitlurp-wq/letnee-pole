@@ -1545,7 +1545,10 @@
           due=stepPhase>=nextStep;
         }
         if(due && now-lastStep>.193) {
-          const dry=gait()<smooth((canopy-.3)/.45)*(.135+.54*woods);
+          // A foot on compacted woodland ground should not brush full grass.
+          const soil=ctx.terrain,x=positionX+.12*leftFoot*rightX,z=positionZ+.12*leftFoot*rightZ;
+          const worn=typeof soil?.pathCore==='function' ? smooth((soil.pathCore(x,z)-.22)/.53) : 0;
+          const dry=gait()<mix(smooth((canopy-.3)/.45)*(.135+.54*woods),.92,worn);
           const variant=(lastVariation+1+Math.floor(gait()*5))%6;
           const material=dry && samples.litter0 ? 'litter' : 'grassStep';
           const b=sample(material,variant);
@@ -1554,11 +1557,9 @@
           const actual=b===samples[material+variant] ? variant : 0;
           const heel=heelTime(rng(derive(seed,material,actual)))+.0155;
           const delay=clamp(impact-heel/rate,.006,.079);
-          // Sample the surface under *this* shoe at contact, not a zone
-          // centred metres away. Reuse the terrain's continuous masks.
-          const soil=ctx.terrain,x=positionX+.12*leftFoot*rightX,z=positionZ+.12*leftFoot*rightZ;
+          // Reuse the continuous grass/soil masks for the foot in contact.
           const bare=typeof soil?.bare==='function' ? smooth(((+soil.bare(x,z)||0)-.12)/.68) : 0;
-          let softSoil=.81*bare;
+          let softSoil=.81*Math.max(bare,.87*worn);
           if((bare>.025 || material==='litter') && typeof soil?.humidity==='function') {
             const damp=smooth(((+soil.humidity(x,z)||0)-.45)/.45);
             softSoil+=damp*(material==='litter' ? .48-.30*bare : .19*bare);

@@ -126,4 +126,13 @@ noscript { position: fixed; inset: 0; display: grid; place-items: center; paddin
 .panorama #help .for-pano { display: block; line-height: 1.48 }
 
 /* New walking lookouts need the full scene rather than the static cubemap. */
-.panorama [data-view="5"], .panorama [data-view="6"], .panorama .for-webgl { display: none; }
+.panorama [data-view="5"], .panorama [data-view="6"], .panorama [data-view="7"], .panorama [data-view="8"], .panorama .for-webgl { display: none; }
+
+/* Only a reachable ripe berry earns a cue; keep distant scenery HUD-free. */
+.berry-pick { position:absolute; left:50%; top:calc(50% + 25px); transform:translateX(-50%); min-height:40px; padding:.48rem .85rem; font-size:.92rem; color:#f7f8ee }
+.berry-pick:active { transform:translateX(-50%) scale(.97) }
+.berry-pick kbd { display:inline-grid; place-items:center; min-width:1.55em; height:1.55em; border:1px solid #ffffff70; border-radius:4px; font-size:.85rem; font-weight:600; line-height:1; font-family:inherit }
+.berry-in-reach::after { content:''; position:absolute; pointer-events:none; left:50%; top:50%; width:4px; height:4px; transform:translate(-50%,-50%); border-radius:50%; background:#fff9de; box-shadow:0 0 0 1px #26281ac9 }
+.touch .berry-pick { left:auto; top:auto; right:calc(env(safe-area-inset-right) + 22px); bottom:calc(env(safe-area-inset-bottom) + 78px); min-height:44px; transform:none }
+.touch .berry-pick kbd { display:none }
+#help .berry-basket { margin-top:.7rem; color:#e3efcf }
