@@ -759,6 +759,10 @@ varying vec2 vUV;
 varying vec2 vHabit;
 #endif
 varying float vDistance;
+#ifdef BLADE
+// Signed lighting of the two faces of a V-shaped grass blade.
+varying float vFoldLight;
+#endif
 
 float sunlight(vec3 p) {
   float shade=1.0;
@@ -874,6 +878,12 @@ void main() {
     #ifdef BLADE
       tangent+=side*bend*.70*(1.-2.*t)+vec2(.21,.056)*t;
       tangent+=dir*(.10+.18*aSite.z)*(1.-2.*t);
+      // A trodden stem lies sideways. Its lighting normal follows the
+      // flattened curve, not the former position of the standing leaf.
+      float resolved=1.-smoothstep(1.05,3.55,d);
+      float flatten=press.r*resolved;
+      tangent=tangent*(1.-.56*flatten)+pressed*(.32+.98*t)*resolved;
+      rise=(rise+resolved*(.085*bend*(1.-2.*t)-.032*aSite.z))*(1.-.83*flatten);
     #endif
     vec3 normal=normalize(cross(vec3(across.x,0.,across.y),
                                 vec3(tangent.x,rise,tangent.y))+vec3(.001));
@@ -891,6 +901,13 @@ void main() {
       vUV=vec2(lateral,t);
       softness=.71;
     #else
+      // The more tightly rolled young sheaths have a stronger crease.
+      // Reverse the brighter half when the lamina twists past the sun.
+      // Subpixel blades revert continuously to their original mean light.
+      float incidence=dot(normal,uSun);
+      float handed=clamp(incidence*4.,-1.,1.);
+      float foldDepth=(.19+.13*aSite.w)*(1.-.57*t*t);
+      vFoldLight=dot(across,uSun.xz)*handed*foldDepth*resolved;
       normal=normalize(normal+vec3(across.x,0.,across.y)*lateral*.19);
       vUV=vec2(lateral,t);
     #endif
@@ -1177,10 +1194,22 @@ void main() {
       float yData=(mask.g+mask.b/256.)*(255./256.)/max(.001,mask.a);
       float above=uCanopyOrigin.y+16.*(yData-.5)-pos.y;
       float blocked=mask.r*smoothstep(.018,.105,above)*lim;
-      col*=1.-.54*blocked*(1.-.72*press.r);
+      float canopy=blocked*(1.-.72*press.r);
+      col*=1.-.54*canopy;
+      #ifdef BLADE
+        // A covering leaf also intercepts the direct sun on the waxy
+        // surface. Keep ambient light instead of blackening its shadow.
+        float intercept=canopy*resolved;
+        highlight*=1.-.82*intercept;
+        transmission*=1.-.68*intercept;
+        vFoldLight*=1.-.75*intercept;
+      #endif
     }
   #endif
   float sun=sunlight(pos);
+  #ifdef BLADE
+    vFoldLight*=.22+.78*sun;
+  #endif
   #ifdef CLOUD_FRAGMENT
     vWeather=(p-vec2(5.2,1.77)*uTime)/9600.;
   #else
@@ -1218,6 +1247,10 @@ varying vec2 vUV;
 varying vec2 vHabit;
 #endif
 varying float vDistance;
+#ifdef BLADE
+// Signed lighting of the two faces of a V-shaped grass blade.
+varying float vFoldLight;
+#endif
 #ifdef SWARD
   uniform sampler2D uLeaves;
 #endif
@@ -1286,7 +1319,9 @@ void main() {
     float transverse=abs(vUV.x);
     float ridge=1.-smoothstep(.04,.186,transverse);
     float fold=(.97+.045*transverse+.043*ridge);
-    fold+=.073*vUV.x*(1.-smoothstep(1.1,3.55,vDistance));
+    // A soft crease through the middle, not a painted bright strip on
+    // the same side of every leaf. No new texture read or geometry.
+    fold+=vFoldLight*clamp(3.2*vUV.x,-1.,1.);
     c*=fold;
     if(vDistance<3.) {
       float amber=smoothstep(.71,.96,vHabit.x)*smoothstep(.65,.97,vUV.y);

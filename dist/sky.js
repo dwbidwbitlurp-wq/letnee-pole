@@ -274,6 +274,11 @@
     // The highest possible updraft still maps z=.50 and .75 into slices
     // 8+ and 14+, even when the low-memory volume combines pairs of layers.
     float lastHeight(vec2 origin, vec2 travel) {
+      #ifdef NO_DISTANCE_MASK
+        // At the smallest volume resolution the safety mask is deliberately
+        // absent. All eight distance lookups would return zero.
+        return .979;
+      #else
       float radius = 3.25 + 16.*max(abs(travel.x),abs(travel.y));
       vec3 gap = vec3(1.);
       for (int j=0; j<8; j++) {
@@ -288,6 +293,7 @@
       if (gap.y > radius) return .5;
       if (gap.z > radius) return .75;
       return .979;
+      #endif
     }
 
     // Components: incident daylight integral and opacity.
@@ -401,6 +407,7 @@
     const settings = { uWeatherEye:{value:new T.Vector3()}, uCloud:{value:volume.texture},
                        uTime:{value:0}, uCirrus:uniforms.uCirrus, uUpper:uniforms.uUpper };
     const defines = economy ? { ECONOMY_SKY:1 } : {};
+    if (!weather.occupied || volume.width < 384) defines.NO_DISTANCE_MASK = 1;
     if (volume.slices) {
       defines.SLICED_WEATHER = 1;
       settings.uSlices = { value:volume.slices };
@@ -518,6 +525,25 @@
     const dir = new T.Vector3(), origin = new T.Vector3();
     const sample = terrain && (terrain.forest || terrain.isForest);
     const ranges = [4,9,15,23,32,42,55,72,90,120];
+    const weights = ranges.map(d => Math.exp(-d/42));
+    // Positions are static for the lifetime of a layout. Rebuild the local
+    // short list when the eye enters a new 24 m cell (including teleports)
+    // or a new layout is installed. Preserve the exact 19 m test below.
+    let cellX = NaN, cellZ = NaN, source = null, count = -1;
+    const nearby = [];
+    function neighbours(trees,x,z) {
+      const ix = Math.floor(x/24), iz = Math.floor(z/24);
+      if (ix===cellX && iz===cellZ && source===trees && count===trees.length) return nearby;
+      cellX=ix; cellZ=iz; source=trees; count=trees.length;
+      nearby.length=0;
+      const left=ix*24-19, right=(ix+1)*24+19;
+      const back=iz*24-19, front=(iz+1)*24+19;
+      for (let i=0; i<count; i++) {
+        const tree=trees[i];
+        if (tree.x>=left && tree.x<=right && tree.z>=back && tree.z<=front) nearby.push(tree);
+      }
+      return nearby;
+    }
     let last = -Infinity, previous = -1, exposure = 0, target = 0, vapour = 0;
     function evaluate() {
       const p = camera.position;
@@ -534,16 +560,21 @@
         const yaw = heading + i * .129;
         const x = Math.sin(yaw), z = -Math.cos(yaw);
         let shade = 0;
-        for (const distance of ranges) {
+        for (let j=0; j<ranges.length; j++) {
+          // Coverage is in [0,1] and the range weights decrease strictly.
+          // Farther samples cannot brighten or deepen an established maximum.
+          if (shade >= weights[j]) break;
+          const distance=ranges[j];
           const covered = +sample(p.x + x*distance,p.z + z*distance);
-          shade = Math.max(shade,covered*Math.exp(-distance/42));
+          shade = Math.max(shade,covered*weights[j]);
         }
         area += shade / 11;
       }
       const trees = window.MeadowTreePositions;
       if (trees) {
-        for (let i=0; i<trees.length; i++) {
-          const tree = trees[i], x = tree.x-p.x, z = tree.z-p.z;
+        const close = neighbours(trees,p.x,p.z);
+        for (let i=0; i<close.length; i++) {
+          const tree = close[i], x = tree.x-p.x, z = tree.z-p.z;
           if (Math.abs(x)>19 || Math.abs(z)>19) continue;
           const range = Math.max(.5,Math.sqrt(x*x+z*z));
           const spread = Math.max(2,Math.min(9,Number(tree.r)||4));
@@ -685,10 +716,15 @@
       float cycle = uTime/390.;
       float phase = fract(cycle);
       float age = 390.*phase;
-      vec2 bank = distantCloud(d,age,floor(cycle));
-      if (phase > .10) {
-        vec2 next = distantCloud(d,age-390.,floor(cycle)+1.);
-        bank = mix(bank,next,smoothstep(.10,.90,phase));
+      // A mature generation stands alone at either end of the dissolve.
+      vec2 bank;
+      if (phase >= .90) bank = distantCloud(d,age-390.,floor(cycle)+1.);
+      else {
+        bank = distantCloud(d,age,floor(cycle));
+        if (phase > .10) {
+          vec2 next = distantCloud(d,age-390.,floor(cycle)+1.);
+          bank = mix(bank,next,smoothstep(.10,.90,phase));
+        }
       }
       float shade = smoothstep(.235,.766,bank.y / max(.002,bank.x));
       float a = pow(bank.x,.792) * smoothstep(.001,.022,d.y) * (1.-smoothstep(.20,.244,y));
@@ -704,6 +740,9 @@
       float halo = .22 * exp(-9.75 * dist) + .36 * exp(-19. * dist);
       float bloom = 1.45 * exp(-68. * dist);
       vec3 scatter = sky + vec3(1.,.945,.84) * (halo + bloom);
+      // Outside this angular radius the core's mix weight is exactly zero,
+      // as is the disk. Leave its nested exponentials to the rays that see it.
+      if (dist >= .087) return scatter;
       // The short-range corona tends to warm white rather than clipping
       // the blue and green channels of the clear sky first.
       float core = .47 * exp(-8.2*dist) + 1.65 * exp(-51.*dist) + .14 * exp(-18.*dist);
@@ -813,6 +852,7 @@
     if (cache) defines.CACHED_WEATHER = 1;
     else if (volume) {
       defines.WEATHER_VOLUME = 1;
+      if (!weather.occupied || volume.width < 384) defines.NO_DISTANCE_MASK = 1;
       uniforms.uCloud = {value:volume.texture};
       if (volume.slices) {
         defines.SLICED_WEATHER = 1;

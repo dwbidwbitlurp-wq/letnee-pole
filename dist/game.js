@@ -1223,12 +1223,17 @@
       this.inverse.setFromEuler(new T.Euler(art.pitch,art.yaw,0,'YXZ')).invert();
       this.faces=faces;
       this.key=key;
-      root.MeadowTreePositions=(art.nearby||[]).map(([x,z,r])=>({x,z,r}));
+      // Keep positional sound at the capture point, even when the terrain
+      // or tree generators have been updated since the last panorama bake.
+      this.anchor=[art.x,art.eye,art.z].every(Number.isFinite)?
+        new T.Vector3(art.x,art.eye,art.z):null;
+      root.MeadowTreePositions=(art.nearby||[]).map(([x,z,r,h])=>({x,z,r,h}));
       this.reset();
     }
     draw() {
       const cam=this.camera, q=cam.quaternion;
       if(!this.faces) return;
+      if(this.anchor) cam.position.copy(this.anchor);
       const old=this.lastCamera;
       const changed=!old||Math.abs(old.fov-cam.fov)>.0005||1-Math.abs(q.dot(old.q))>1e-10;
       const moving=old&&changed;

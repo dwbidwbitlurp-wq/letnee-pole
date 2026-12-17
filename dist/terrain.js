@@ -451,10 +451,21 @@
     const normals=new T.BufferAttribute(normal,3,true);
     const environment=r.environment=new T.BufferAttribute(biome.slice(),4,true);
     const indices=new T.BufferAttribute(obj.slice(),1).setUsage(T.DynamicDrawUsage);
+    // All parts in a strip share a GPU index buffer but pack into disjoint
+    // ranges. Until Three confirms submission, accumulate outstanding writes
+    // instead of losing them when a part is offscreen for several updates.
+    const writes={epoch:1};
+    indices.onUpload(()=>{
+      indices.clearUpdateRanges();
+      writes.epoch++;
+    });
     for(const block of parts) {
+      let original=block.start;
       const tiles=block.tiles.map(s=>{
         const tile=prism(s.x,s.y,s.z,s.dx,s.dz,s.hx,s.hy,s.hz);
         tile.data=s.data;
+        tile.packedAt=original;
+        original+=s.data.length;
         return tile;
       });
       const g=new T.BufferGeometry();
@@ -470,7 +481,7 @@
       g.boundingSphere=g.boundingBox.getBoundingSphere(new T.Sphere());
       const part=new T.Mesh(g,material);
       part.name='Field / '+r.pitch+' m';
-      part.fieldBlock={start:block.start,tiles,a:0,b:0};
+      part.fieldBlock={start:block.start,tiles,a:0,b:0,writes,epoch:0,pending:{start:0,count:0}};
       part.receiveShadow=true;
       part.matrixAutoUpdate=false;
       parent.add(part);
@@ -654,16 +665,35 @@
     if(!mesh.visible || (mask0===block.a&&mask1===block.b))return;
     block.a=mask0;block.b=mask1;
     const target=g.index.array;
-    let at=block.start;
+    let at=block.start,first=Infinity,last=0;
     for(let j=0;j<tiles.length;j++){
-      if(j<32 ? !(mask0&(1<<j)) : !(mask1&(1<<(j-32))))continue;
-      target.set(tiles[j].data,at);
-      at+=tiles[j].data.length;
+      const tile=tiles[j];
+      if(j<32 ? !(mask0&(1<<j)) : !(mask1&(1<<(j-32)))){
+        // Its old address may be overwritten by a later tile.
+        tile.packedAt=-1;
+        continue;
+      }
+      const end=at+tile.data.length;
+      if(tile.packedAt!==at) {
+        target.set(tile.data,at);
+        if(first===Infinity)first=at;
+        last=end; tile.packedAt=at;
+      }
+      at=end;
     }
-    const count=at-block.start;
-    g.index.addUpdateRange?.(block.start,count);
-    g.index.needsUpdate=true;
-    g.setDrawRange(block.start,count);
+    if(first<last) {
+      const dirty=block.pending;
+      if(block.epoch===block.writes.epoch) {
+        last=max(last,dirty.start+dirty.count);
+        first=min(first,dirty.start);
+      } else {
+        block.epoch=block.writes.epoch;
+        g.index.updateRanges.push(dirty);
+      }
+      dirty.start=first; dirty.count=last-first;
+      g.index.needsUpdate=true;
+    }
+    g.setDrawRange(block.start,at-block.start);
   }
 
   function addTreeShade(rings, shade) {
@@ -1487,7 +1517,7 @@
   // Geometry memory is bounded by the active cell ring and its small warm
   // cache. New plots overwrite invisible buffers; they do not allocate another
   // lit mesh and another contact mesh every few steps.
-  function driftBuffer(T,small,n,materials) {
+  function driftBuffer(T,small,n,materials,old) {
     const g=new T.BufferGeometry(), h=new T.BufferGeometry();
     const capacity=n*(small?25:61);
     const dynamic=(array,size,normalized=false)=>
@@ -1508,12 +1538,14 @@
     h.setIndex(dynamic(indices,1));
     g.boundingSphere=h.boundingSphere=new T.Sphere();
     g.boundingBox=h.boundingBox=new T.Box3();
-    const solid=new T.Mesh(g,materials.sunlit);
+    const solid=old?old.solid:new T.Mesh(g,materials.sunlit);
+    if(old){solid.geometry.dispose();solid.geometry=g;}
     solid.name='Loose twigs / turned leaves';
     solid.receiveShadow=true; solid.matrixAutoUpdate=false;
-    const shade=new T.Mesh(h,materials.soft);
+    const shade=old?old.shade:new T.Mesh(h,materials.soft);
+    if(old){shade.geometry.dispose();shade.geometry=h;}
     shade.name='Soil penumbra';shade.matrixAutoUpdate=false;
-    return {solid,shade,items:new Float32Array(n*8),count:0,
+    return {solid,shade,capacity:n,items:new Float32Array(n*8),count:0,
             source:new Uint16Array(g.index.count),retain:new Uint8Array(n),sinks:new Uint8Array(n),dirty:true};
   }
 
@@ -1622,7 +1654,7 @@
     g.setDrawRange(0,at);h.setDrawRange(0,st);cell.dirty=false;
     return true;
   }
-  function driftCell(ctx,ix,iz,materials,reuse) {
+  function driftCell(ctx,ix,iz,materials,reuse,samples) {
     const T=ctx.THREE, small=ctx.quality==='low'||ctx.mobile;
     const plot=(hash(ix+5201,iz-3357)*2147483647)|0;
     let seed=plot;
@@ -1631,7 +1663,29 @@
       return (seed>>>0)*2.3283064365386963e-10;
     }
     const n=small?57:122;
-    const cell=reuse||driftBuffer(T,small,n,materials);
+    // Each candidate has its own seed. Keep only rooted items that actually
+    // survive the local ground and shade tests, preserving full precision
+    // and the RNG state for the original shape in the second pass. An open
+    // meadow needs a fraction of a forest floor's vertex and index storage.
+    let used=0;
+    for(let k=0;k<n;k++) {
+      seed=(hash(plot,k+1191)*2147483647)|0;
+      const X=(ix+R())*litterSize,Z=(iz+R())*litterSize;
+      const woods=forest(X,Z),scar=bare(X,Z);
+      const shade=typeof ctx.treeShade==='function' ? sat(ctx.treeShade(X,Z)||0) : .6*woods;
+      if(R()>.036+woods*.54+shade*.36+scar*.38)continue;
+      const j=used++*5;
+      samples[j]=X;samples[j+1]=Z;samples[j+2]=scar;samples[j+3]=shade;samples[j+4]=seed;
+    }
+    // Small open-meadow buffers grow at most twice. Do not churn buffer
+    // allocations while crossing back and forth at an ecotone. A large
+    // buffer is eligible to shrink only after *many* sparse reuses.
+    const sparse=small?12:20,medium=small?32:64;
+    const capacity=used<=sparse?sparse:used<=medium?medium:n;
+    const thin=reuse&&reuse.capacity>sparse&&used<=sparse ? (reuse.thin||0)+1 : 0;
+    const cell=reuse&&reuse.capacity>=used&&thin<18
+      ?reuse:driftBuffer(T,small,capacity,materials,reuse);
+    cell.thin=cell===reuse?thin:0;
     const g=cell.solid.geometry,h=cell.shade.geometry;
     const a=g.attributes;
     const p=a.position.array, c=a.color.array, t=a.litter.array;
@@ -1762,14 +1816,11 @@
       }
       imprint(r*1.67+.005,long*1.46+.006,0);
     }
-    for(let k=0;k<n;k++) {
-      seed=(hash(plot,k+1191)*2147483647)|0;
-      x=(ix+R())*litterSize;
-      z=(iz+R())*litterSize;
-      const woods=forest(x,z),scar=bare(x,z);
-      const shade=typeof ctx.treeShade==='function' ? sat(ctx.treeShade(x,z)||0) : .6*woods;
-      const abundance=.036+woods*.54+shade*.36+scar*.38;
-      if(R()>abundance)continue;
+    for(let k=0;k<used;k++) {
+      const j=k*5;
+      x=samples[j]; z=samples[j+1];
+      const scar=samples[j+2], shade=samples[j+3];
+      seed=samples[j+4];
       const angle=R()*Math.PI*2;si=Math.sin(angle);co=Math.cos(angle);
       tone=(.65+R()*.64)*(1.-.34*shade);
       salt=R();
@@ -1801,6 +1852,7 @@
     const group=new ctx.THREE.Group();
     group.name='Near ground / windfall';
     const cells=new Map(),warm=new Map(),jobs=[],pool=[];
+    const samples=new Float64Array(5*(ctx.quality==='low'||ctx.mobile?57:122));
     ctx.scene.add(group);
     let lastX=Infinity,lastZ=Infinity;
     function drop(item) {
@@ -1857,7 +1909,7 @@
         let built=0;
         while(jobs.length && (!built||jobs[jobs.length-1].rank<30.25)){
           const item=jobs.pop();
-          const cell=item.cell=driftCell(ctx,item.x,item.z,mats,pool.pop());
+          const cell=item.cell=driftCell(ctx,item.x,item.z,mats,pool.pop(),samples);
           cells.set(item.key,item);
           if(cell)group.add(cell.solid,cell.shade);
           built++;

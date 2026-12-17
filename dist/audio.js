@@ -747,10 +747,15 @@
       const pan=spatial.local ? position(level,spatial.panFixed,eventBus) : directional(level);
       src.buffer=sample;
       src.playbackRate.value=rate;
-      const air=!spatial.local && spatialDetail && ac.createBiquadFilter && spatial.reach>5 ?
-        ac.createBiquadFilter() : null;
+      // An eroded patch has fewer stems to swish, and wet fallen leaves
+      // flex rather than crackle. Shape that one contact, not the nearby
+      // insects or wind. Ordinary grass needs no extra audio node.
+      const groundTone=spatial.local ? spatial.softSoil||0 : 0;
+      const air=ac.createBiquadFilter &&
+        (groundTone>.055 || (!spatial.local && spatialDetail && spatial.reach>5)) ? ac.createBiquadFilter() : null;
       if(air) {
-        air.type='highshelf'; air.frequency.value=4270;
+        air.type='highshelf'; air.frequency.value=spatial.local ? 1680 : 4270;
+        if(spatial.local) air.gain.value=-8.2*groundTone;
         src.connect(air); air.connect(level);
       } else src.connect(level);
       const now=ac.currentTime, start=now+(spatial.delay||.006);
@@ -892,6 +897,15 @@
         links[n]=cells[key]; cells[key]=n;
       }
     }
+    function forestAt(x,z) {
+      const land=ctx.terrain;
+      if(typeof land?.forest==='function') {
+        const cover=clamp(+land.forest(x,z)||0);
+        if(!cover || typeof land.clearing!=='function') return cover;
+        return cover*(1-clamp(+land.clearing(x,z)||0));
+      }
+      return typeof land?.isForest==='function' ? clamp(+land.isForest(x,z)||0) : 0;
+    }
     function proximity(x,z) {
       // Only a small neighbourhood of crowns is relevant to a listener.
       // Keep time spent here independent of the total forest population.
@@ -900,7 +914,7 @@
       lastZoneX=x; lastZoneZ=z;
       ensureIndex(current,Infinity,jumped && current && current.length<512);
       const i = Math.floor(x/cell), j = Math.floor(z/cell);
-      let nearest=0,combined=0,reach=0,width=0;
+      let nearest=0,combined=0,centroid=0,reach=0,width=0;
       zone.x=zone.z=crownWeight=0;
       nearCount=0;
       if (cells) {
@@ -908,38 +922,42 @@
           for(let n=cells[bucket(a,b)]; n>=0; n=links[n]) {
             const tree=trees[n];
             const dx = tree.x-x, dz = tree.z-z;
-            const distance = Math.sqrt(dx*dx+dz*dz);
-            const strength = smooth(1 - Math.max(0,distance - (tree.r || 4)*.68) / 23);
-            if (!strength) continue;
-            nearest = Math.max(nearest,strength);
-            combined += strength;
-            zone.x+=strength*dx; zone.z+=strength*dz;
-            reach+=strength*distance;
-            width+=strength*(tree.r||4.1);
-            const weight = strength / (1 + (distance / 6.6)**2);
-            crownWeight += weight;
+            const d2=dx*dx+dz*dz,r=tree.r||4.1,bound=23+.68*r;
+            if(d2>=bound*bound) continue;
+            const distance=Math.sqrt(d2), edge=Math.max(0,distance-.68*r);
+            const strength=smooth(1-edge/23);
+            const area=.19+.81*smooth((r-.5)/4.3);
+            nearest=Math.max(nearest,strength*(.64+.36*area));
+            combined+=strength*(.53+.47*area);
+            // A nearby broad crown wins over a line of distant saplings.
+            // Use an energy-weighted bearing, not the mean position of
+            // trunks: distance alone must not pull the image sideways.
+            const fall=edge/(3.8+.24*r), power=strength*area/(1+fall*fall);
+            const weight=power/(distance+.64*r+.7);
+            centroid+=weight; zone.x+=weight*dx; zone.z+=weight*dz;
+            reach+=weight*distance; width+=weight*r;
+            crownWeight+=power;
             nearby[nearCount]=tree; weights[nearCount++]=crownWeight;
           }
         }
       }
       // A hard classification edge should never be audible. Cover a
       // small listening area, then interpolate while the player walks.
-      let inWoods=0;
-      if(ctx.terrain && ctx.terrain.isForest) {
-        const cover=(dx,dz)=>clamp(+ctx.terrain.isForest(x+dx,z+dz)||0);
-        inWoods=.2*cover(0,0)+.13*(cover(3,0)+cover(-3,0)+cover(0,3)+cover(0,-3))+
-          .07*(cover(5,5)+cover(-5,5)+cover(5,-5)+cover(-5,-5));
-      }
+      // The visible edge is fractional. Five taps of actual canopy
+      // cover preserve glades; nine votes of a binary forest mask used
+      // to jump a fifth of the way from grass to woods in one step.
+      const inWoods=.36*forestAt(x,z)+.16*(forestAt(x+3.4,z)+forestAt(x-3.4,z)+
+        forestAt(x,z+3.4)+forestAt(x,z-3.4));
       const shade=typeof ctx.treeShade==='function' ? clamp(+ctx.treeShade(x,z)||0) : 0;
       zone.woods = Math.max(inWoods,.83*smooth(combined*.25));
       zone.canopy = clamp(Math.max(.68*inWoods,.57*shade,.87*nearest+.13*zone.woods));
       // A lone crown occupies a direction, whereas trees on every side
       // blend into a diffuse wash. Keep their angular extent while moving.
       zone.focus=0; zone.span=4.8;
-      if(combined>0) {
-        zone.x/=combined; zone.z/=combined;
-        width/=combined;
-        zone.focus=clamp(Math.hypot(zone.x,zone.z)/(reach/combined+.64*width+.7));
+      if(centroid>0) {
+        zone.x/=centroid; zone.z/=centroid;
+        width/=centroid;
+        zone.focus=clamp(Math.hypot(zone.x,zone.z)/(reach/centroid+.64*width+.7));
         zone.span=clamp(.8*width,1.6,6.1);
       }
       if(reflection) reflection.gain.setTargetAtTime(.035+.167*zone.canopy,ac.currentTime,.35);
@@ -991,7 +1009,7 @@
       for(let k=0;k<12;k++) {
         const angle=spin+k*2.39996, d=38+k*4.8;
         at={x:positionX+d*Math.cos(angle),z:positionZ+d*Math.sin(angle),height:6,reach:37};
-        if(ctx.terrain && ctx.terrain.isForest && ctx.terrain.isForest(at.x,at.z)) break;
+        if(forestAt(at.x,at.z)>.48) break;
       }
       return at;
     }
@@ -1135,8 +1153,7 @@
         const distance=Math.hypot(px-positionX,pz-positionZ);
         if(distance<2.1||distance>14.3) continue;
         if(quietPatch && now<quietPatch.until && px===quietPatch.x && pz===quietPatch.z) continue;
-        const shaded=ctx.terrain && ctx.terrain.isForest && ctx.terrain.isForest(px,pz);
-        const w=smooth((15-distance)/8.6)*(shaded ? .21 : 1);
+        const w=smooth((15-distance)/8.6)*(1-.79*smooth(forestAt(px,pz)));
         if(insects() * (weight+=w) < w) {
           best={x:px,z:pz,kind:local()<.58?0:2, timbre:Math.floor(local()*4),
             pitch:.91+.176*local(), level:.052+.041*local(), repeats:1+Math.floor(insects()*3)};
@@ -1295,7 +1312,16 @@
           const actual=b===samples[material+variant] ? variant : 0;
           const heel=heelTime(rng(derive(seed,material,actual)))+.0155;
           const delay=clamp(impact-heel/rate,.006,.079);
-          play(b, rate, vol*gait.range(.89,1.063), {local:true,panFixed:leftFoot*.138,delay});
+          // Sample the surface under *this* shoe at contact, not a zone
+          // centred metres away. Reuse the terrain's continuous masks.
+          const soil=ctx.terrain,x=positionX+.12*leftFoot*rightX,z=positionZ+.12*leftFoot*rightZ;
+          const bare=typeof soil?.bare==='function' ? smooth(((+soil.bare(x,z)||0)-.12)/.68) : 0;
+          let softSoil=.81*bare;
+          if((bare>.025 || material==='litter') && typeof soil?.humidity==='function') {
+            const damp=smooth(((+soil.humidity(x,z)||0)-.45)/.45);
+            softSoil+=damp*(material==='litter' ? .48-.30*bare : .19*bare);
+          }
+          play(b, rate, vol*gait.range(.89,1.063), {local:true,panFixed:leftFoot*.138,delay,softSoil});
           leftFoot=-leftFoot; lastStep=now; lastVariation=variant;
           stepPhase=clamp(stepPhase-nextStep,0,.24);
           nextStep=gait.range(.947,1.053);
