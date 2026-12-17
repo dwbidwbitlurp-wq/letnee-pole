@@ -9,7 +9,7 @@
   function build(ctx){
     const T=ctx.THREE, land=ctx.terrain;
     const small=ctx.quality==='low'||ctx.mobile;
-    const water=new T.BufferGeometry(), xyz=[], flow=[], orient=[], ix=[];
+    const water=new T.BufferGeometry(), xyz=[], flow=[], orient=[], ix=[], shoals=new Map();
     const rowPitch=small?.64:.39, columns=small?7:11;
     const count=Math.ceil((land.streamStart-land.streamEnd)/rowPitch)+1;
     const groups=new T.Group();groups.name='West combe / shallow brook';
@@ -67,18 +67,20 @@
     water.setAttribute('bearing',new T.Float32BufferAttribute(orient,4));
     water.computeBoundingSphere();
     const optics=new T.ShaderMaterial({
-      name:'Brook / shallow dielectric',fog:true,uniforms,
+      name:'Brook / clear running water',fog:true,uniforms,
       transparent:true,depthWrite:false,side:T.DoubleSide,extensions:{derivatives:true},
       defines:small?{LOW_WATER:1}:{},
       vertexShader:`
         attribute vec4 current;
         attribute vec4 bearing;
+        attribute float stoneWake;
         varying vec3 vBrook;
         varying vec4 vCurrent;
         varying vec4 vBearing;
+        varying float vWake;
         #include <fog_pars_vertex>
         void main(){
-          vBrook=position;vCurrent=current;vBearing=bearing;
+          vBrook=position;vCurrent=current;vBearing=bearing;vWake=stoneWake;
           vec4 mvPosition=modelViewMatrix*vec4(position,1.);
           gl_Position=projectionMatrix*mvPosition;
           #include <fog_vertex>
@@ -88,6 +90,7 @@
         varying vec3 vBrook;
         varying vec4 vCurrent; // across, downstream metres, depth, carved gate
         varying vec4 vBearing;
+        varying float vWake;
         uniform float cClock;
         uniform vec3 cSun,cLight;
         uniform sampler2D cWeather;
@@ -116,7 +119,8 @@
           // Broken riffles are anchored over shallow stones, not an
           // uninterrupted film of foam down both banks of the brook.
           float shoalBed=1.-smoothstep(.031,.094,d);
-          float rapids=grade*(.19+.81*shoalBed)*smoothstep(.20,.73,pool);
+          float wake=clamp(vWake,0.,1.);
+          float rapids=grade*(.16+.84*shoalBed)*smoothstep(.23,.77,pool);
           // World-scale traveling waves bend around shallow riffles. Slow
           // eddies at the margins keep the highlight from sliding as a sheet.
           float along=vBearing.w;
@@ -130,10 +134,10 @@
           float cross=(along-t*.29)*3.1-s*12.7+shift*4.6;
           float A=cos(p)*band(p,1.),B=cos(q)*band(q,1.),C=cos(cross)*band(cross,1.);
           vec2 r=vec2(.096*C+.065*A+.032*B,.081*A+.044*B-.022*C);
-          r*=.59+.42*grade+.31*dapple;
+          r*=.42+.41*grade+.24*dapple+.51*wake;
           #ifndef LOW_WATER
             float cap=(along-t*1.08)*42.5+s*18.6;
-            float micro=cos(cap)*band(cap,.9)*(.023+.027*rapids);
+            float micro=cos(cap)*band(cap,.9)*(.012+.014*rapids+.019*wake);
             r+=vec2(micro,-micro*.72);
           #endif
           vec2 side=normalize(vec2(1.,vBearing.x)), down=vec2(side.y,-side.x);
@@ -144,48 +148,53 @@
           float fresnel=.020+.965*pow(1.-ndv,5.);
           float nearBank=smoothstep(.42,1.02,abs(s));
           float bankMottle=rippleNoise(vec2(vBrook.x*.49+refl.x*3.,v*.72+refl.z*3.));
-          vec3 greenReflection=mix(vec3(.058,.071,.037),vec3(.140,.167,.093),bankMottle);
-          float open=smoothstep(-.04,.38,refl.y-.21*nearBank);
-          vec3 horizon=mix(greenReflection,vec3(.34,.394,.43),open);
+          vec3 greenReflection=mix(vec3(.036,.054,.024),vec3(.134,.162,.083),bankMottle);
+          greenReflection*=1.-.56*vBearing.z;
+          float open=smoothstep(.021,.34,refl.y-.25*nearBank-.08*vBearing.z);
+          vec3 horizon=mix(greenReflection,vec3(.33,.406,.47),open);
           vec3 sky=mix(horizon,vec3(.22,.40,.62),smoothstep(.20,.75,refl.y));
           float clouds=rippleNoise(refl.xz*4.3+vec2(refl.y*2.7,.3));
           sky=mix(sky,vec3(.67,.73,.77),open*smoothstep(.65,.94,clouds)*.51);
           float cover=texture2D(cWeather,(vBrook.xz-vec2(5.2,1.77)*t)/9600.).r;
           vec3 H=normalize(V+cSun);
           float sparkle=rippleNoise(vec2(s*16.+shift*8.,u*6.2));
-          float shine=pow(max(0.,dot(N,H)),115.)*.132
-                     +pow(max(0.,dot(N,H)),280.)*.49*smoothstep(.35,.91,sparkle);
-          shine*=(1.-.68*cover)*(.77+.23*fracture)*(1.-.69*vBearing.z);
-          float transmission=1.-exp(-d*.42/max(.26,ndv));
-          vec3 body=mix(vec3(.157,.129,.076),vec3(.081,.115,.086),smoothstep(.035,.28,d));
-          // Crossed wave fronts are visible through sunlit shoals. Absorption
-          // and shadow quench the pattern instead of painting it on dry banks.
-          float caustic=pow(max(0.,A*B*.75+.25*C),4.)*(.44+.56*fracture);
-          body+=vec3(.13,.10,.045)*caustic*(1.-.84*vBearing.z)*smoothstep(.014,.081,d);
-          // Tiny, broken crests occur only in shallow quicker water. Prefer
-          // opaque glints and exposed gravel to a continuous white stripe.
-          float foamPattern=rippleNoise(vec2(s*10.+shift*7.,(along-t*.85)*5.));
-          float shoal=rippleNoise(vec2(s*5.1+shift*12.,v*1.04));
-          float brokenCrests=smoothstep(.51,.89,rippleNoise(vec2(vBrook.x*.74,v*.61+12.8)));
-          float foam=rapids*brokenCrests*smoothstep(.52,.87,foamPattern)*smoothstep(.60,.97,sin(p))*
-                     (1.-smoothstep(.10,.24,d*(.72+.40*shoal)))*band(p,1.);
-          // Connected riffle facets travel together for part of a reach,
-          // then dissolve into the quiet transparent pools. Heat-shifted
-          // ripples read as flowing light, not as white stones on a dry track.
-          float run=rippleNoise(vec2(s*.75+v*.025,v*.34+3.1));
-          float lane=(1.-smoothstep(.42,.93,abs(s)))*smoothstep(.30,.73,run);
-          float wave=sin(p*.81+shift*1.67+fracture*.57);
-          float riffle=lane*smoothstep(.22,.80,grade)*smoothstep(.62,.96,wave)*band(p,.7);
-          riffle*=.43+.57*(1.-smoothstep(.068,.143,d));
-          float f=clamp(.073+fresnel*.94+.081*lane+.035*open,.081,.87);
-          float absorb=transmission*.42;
-          float reflectionWeight=f*(1.-absorb);
-          float white=shine*.91+foam*.39+riffle*.198*(.31+.69*dapple)*(1.-.49*vBearing.z);
-          vec3 reflected=clamp(sky*(.92-.34*cover),vec3(0.),vec3(.8));
-          vec3 total=body*absorb+reflected*reflectionWeight+mix(cLight,vec3(.85,.93,1.),riffle*.42)*white;
-          float al=max(.001,clamp(absorb+reflectionWeight+white,.0,.93));
-          al*=smoothstep(.06,.74,gate)*smoothstep(.0018,.025,d);
-          gl_FragColor=vec4(total/max(.001,absorb+reflectionWeight+white),al);
+          float shine=pow(max(0.,dot(N,H)),89.)*.114
+                     +pow(max(0.,dot(N,H)),238.)*(.22+.16*wake)*smoothstep(.40,.92,sparkle);
+          shine*=(1.-.77*cover)*(.71+.29*fracture)*(1.-.84*vBearing.z);
+          float absorb=1.-exp(-d*.49/max(.28,ndv));
+          vec3 body=mix(vec3(.070,.062,.032),vec3(.026,.061,.052),smoothstep(.020,.18,d));
+
+          // Project the sun through the ripples onto the shallow bed. Thin
+          // crossing bands focus inside the current, never on a dry bank.
+          // This is a local caustic cue; no offscreen copy of the scene.
+          vec3 beam=refract(-cSun,N,.7502);
+          vec2 floorUV=vBrook.xz+d*beam.xz/max(.38,-beam.y);
+          float bent=dot(floorUV-vBrook.xz,side);
+          float focus=sin(p*.91+bent*19.+.87*fracture)
+                     +.61*sin(q*.71+bent*14.-.34*C);
+          float caustic=smoothstep(1.05,1.52,focus)*band(p,.8)*band(q,.8);
+          caustic*=smoothstep(.012,.072,d)*(.38+.62*open)*(1.-.8*vBearing.z)*(1.-.72*cover);
+
+          float run=rippleNoise(vec2(s*.67+v*.025,v*.34+3.1));
+          float lane=(1.-smoothstep(.47,.95,abs(s)))*smoothstep(.31,.77,run);
+          float wave=sin(p*.84+shift*1.52+fracture*.57);
+          float crease=smoothstep(.65,.97,wave)*band(p,.7);
+          // Broken short crests hug real obstacles and the roughest spots,
+          // then die away. Most of the ribbon is just moving reflections.
+          float riffle=crease*lane*(.10*rapids+.49*wake)*(1.-.63*vBearing.z);
+          float foamPattern=rippleNoise(vec2(s*8.+shift*7.,(along-t*.82)*4.7));
+          float foam=wake*grade*smoothstep(.56,.90,foamPattern)*crease*shoalBed;
+          float reflectionWeight=clamp(fresnel+.018+.042*lane+.035*wake,.025,.87);
+          float reflectedGain=reflectionWeight*(1.-absorb);
+          float crest=shine*.78+foam*.114+riffle*.19;
+          float focused=caustic*(.038+.024*wake);
+          vec3 reflected=clamp(sky*(.89-.24*cover),vec3(0.),vec3(.8));
+          vec3 total=body*absorb+reflected*reflectedGain+
+                       mix(cLight,vec3(.81,.91,1.),riffle*.32)*crest+
+                       cLight*vec3(1.,.98,.83)*focused;
+          float energy=absorb+reflectedGain+crest+focused;
+          float al=clamp(energy,.001,.92)*smoothstep(.06,.74,gate)*smoothstep(.0018,.023,d);
+          gl_FragColor=vec4(total/max(.001,energy),al);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
           #include <fog_fragment>
@@ -230,22 +239,27 @@
     const forms=[waterworn(small?0:1,true),waterworn(small?2:3,false)];
     const pebbleMat=new T.MeshStandardMaterial({color:0xffffff,roughness:.89,metalness:0.});
     pebbleMat.name='Brook / worn mineral and wet seams';
-    pebbleMat.customProgramCacheKey=()=> 'brook-waterworn-v1';
+    pebbleMat.customProgramCacheKey=()=> 'brook-waterworn-v2';
     pebbleMat.onBeforeCompile=shader=>{
       shader.vertexShader=shader.vertexShader.replace('#include <common>',`
         #include <common>
-        attribute vec3 stoneStage;
+        attribute vec4 stoneStage;
+        varying float vStoneSize;
         varying vec3 vMineral;
         varying vec2 vWetLine;
       `).replace('#include <project_vertex>',`
         vec3 root=instanceMatrix[3].xyz;
         vec3 stone=(instanceMatrix*vec4(transformed,1.)).xyz;
-        vMineral=transformed*.51+root*.079;
+        vMineral=transformed*.53+root*.081;
+        vStoneSize=stoneStage.w;
         vWetLine=vec2(stone.y-stoneStage.x-(stone.z-root.z)*stoneStage.y,stoneStage.z);
         #include <project_vertex>
       `);
+      shader.uniforms.uBrookClock=uniforms.cClock;
       shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`
         #include <common>
+        uniform float uBrookClock;
+        varying float vStoneSize;
         varying vec3 vMineral;
         varying vec2 vWetLine;
         float gravelHash(vec2 q){
@@ -263,20 +277,43 @@
         #include <color_fragment>
         vec3 mineral=vMineral;
         float rootTone=vWetLine.y;
-        float mottling=gravelNoise(vec2(mineral.x*4.4+.84*mineral.y,mineral.z*4.1-1.06*mineral.y));
-        float wet=1.-smoothstep(-.012,.045,vWetLine.x+(mottling-.5)*.021);
-        float beds=dot(mineral,vec3(3.1,14.4,-5.7))+2.7*mottling+rootTone*6.28;
-        float grainPhase=dot(mineral,vec3(48.13,32.62,-41.83));
-        float grit=sin(grainPhase)*sin(mineral.z*51.7+mineral.y*13.9);
-        grit*=1.-smoothstep(.42,2.1,fwidth(grainPhase));
-        float layers=smoothstep(.71,.95,sin(beds))*(1.-smoothstep(.49,1.55,fwidth(beds)));
-        float seams=layers*(.06+.20*smoothstep(.28,.91,rootTone))*smoothstep(.27,.65,mottling);
-        float low=1.-.39*wet;
-        diffuseColor.rgb*=low*(.81+.29*mottling+.084*grit+seams);
-        diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.93,.985,1.035),wet*.76);
+        vec2 face=vec2(mineral.x+.58*mineral.y,mineral.z-.69*mineral.y);
+        float mottling=gravelNoise(face*5.6);
+        float grains=gravelNoise(vec2(face.x*.934+.357*face.y,face.y*.934-.357*face.x)*31.5);
+        float fine=1.-smoothstep(.45,1.32,31.5*max(length(dFdx(face)),length(dFdy(face))));
+        float quartz=smoothstep(.58,.86,grains)*fine;
+        float pinholes=(1.-smoothstep(.035,.19,grains))*fine;
+        float wet=1.-smoothstep(-.011,.036,vWetLine.x+(mottling-.5)*.021);
+        float beds=dot(mineral,vec3(4.4,22.6,-7.3))+3.9*mottling+rootTone*6.28;
+        float lamina=(1.-smoothstep(.53,1.96,fwidth(beds)));
+        float seams=smoothstep(.69,.96,sin(beds))*lamina*smoothstep(.30,.69,mottling);
+        float mica=smoothstep(.24,.79,rootTone);
+        float crust=smoothstep(.31,.82,mottling);
+        float grainTone=.71+.45*crust+.17*quartz-.126*pinholes+seams*(.07+.24*mica);
+        diffuseColor.rgb*=grainTone*(1.-.40*wet);
+        diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.94,1.02,1.068),wet*.73);
+        // Caustic movement belongs to the light through the water, not the
+        // mineral palette or its static grains. Stay within flooded tips.
+        float pulse=sin(mineral.x*10.1+mineral.z*8.6-uBrookClock*6.2)
+                   +.64*sin(mineral.z*18.1-mineral.y*13.+uBrookClock*4.82);
+        float under=1.-smoothstep(-.015,.002,vWetLine.x);
+        diffuseColor.rgb*=1.+.092*under*smoothstep(1.06,1.57,pulse);
       `).replace('#include <roughnessmap_fragment>',`
         #include <roughnessmap_fragment>
-        roughnessFactor=mix(roughnessFactor,.49+.16*mottling,wet);
+        roughnessFactor=mix(.826+.13*crust,.435+.22*mottling,wet);
+      `).replace('#include <normal_fragment_maps>',`
+        #include <normal_fragment_maps>
+        // Real shaded relief: embedded quartz tips and pores are fractions
+        // of a millimetre, planes of sediment a little deeper. Scale by
+        // the size of the pebble to keep tiny grains from sparkling.
+        float relief=vStoneSize*(.049*(crust-.5)+.043*quartz-.035*pinholes
+                               +.043*seams*(.25+.75*mica))*(1.-.36*wet);
+        vec3 dx=dFdx(-vViewPosition),dy=dFdy(-vViewPosition);
+        vec3 bx=cross(dy,normal),by=cross(normal,dx);
+        float det=dot(dx,bx);
+        vec3 bump=sign(det)*(dFdx(relief)*bx+dFdy(relief)*by)/max(1.e-10,abs(det));
+        bump*=min(1.,.53/max(.0001,length(bump)));
+        normal=normalize(normal-bump);
       `);
     };
     const m=new T.Object3D(), pigment=new T.Color(), rocks=[];
@@ -286,7 +323,7 @@
       const bankStones=3;
       const banks=[0,1].map(j=>{
         const geo=forms[j].clone();
-        const wetLevels=new T.InstancedBufferAttribute(new Float32Array((stoneCount+bankStones)*3),3);
+        const wetLevels=new T.InstancedBufferAttribute(new Float32Array((stoneCount+bankStones)*4),4);
         geo.setAttribute('stoneStage',wetLevels);
         const rock=new T.InstancedMesh(geo,pebbleMat,stoneCount+bankStones);
         rock.name=(j===0?'Brook gravel / reach ':'Brook worn cobbles / reach ')+(k+1);
@@ -328,7 +365,15 @@
         const cluster=banks[Number(size>=.061 || special)];
         cluster.rock.setMatrixAt(cluster.used,m.matrix);
         cluster.rock.setColorAt(cluster.used,pigment);
-        cluster.wetLevels.setXYZ(cluster.used,p.y,p.grade,family);
+        cluster.wetLevels.setXYZW(cluster.used,p.y,p.grade,family,size);
+        // Only a near-surface cobble can turn the flow. Do not bind a
+        // persistent white streak to a submerged grain or a dry boulder.
+        const crown=ground+size*.39;
+        if(size>=.067 && crown>=p.y-.033 && ground<p.y+.019 && land.streamBed(x,z,.045)){
+          const key=Math.floor(z/2);let bucket=shoals.get(key);
+          if(!bucket)shoals.set(key,bucket=[]);
+          bucket.push({x,z,r:size,tilt:p.tilt,tip:Math.min(1,Math.max(0,(crown-p.y+.033)/.067))});
+        }
         cluster.used++;
       }
       for(const {rock,used} of banks) {
@@ -338,6 +383,24 @@
         rocks.push(rock);groups.add(rock);
       }
     }
+    const wakeField=new Float32Array(xyz.length/3);
+    for(let i=0;i<wakeField.length;i++){
+      const x=xyz[3*i],z=xyz[3*i+2],key=Math.floor(z/2);
+      let wake=0;
+      for(let j=key-1;j<=key+1;j++){
+        const pockets=shoals.get(j);if(!pockets)continue;
+        for(const stone of pockets){
+          const down=stone.z-z;
+          if(down<-.26 || down>1.4)continue;
+          const across=x-stone.x-stone.tilt*down;
+          const base=stone.r*(1.21+1.89*Math.max(0,down))+.042;
+          const wave=Math.exp(-1.07*across*across/(base*base)-2.84*down*down-.89*Math.abs(down));
+          wake=Math.max(wake,wave*stone.tip);
+        }
+      }
+      wakeField[i]=wake;
+    }
+    water.setAttribute('stoneWake',new T.BufferAttribute(wakeField,1));
     // Willow seedlings and moisture-loving broadleaf clumps occupy isolated
     // toes of the banks. Geometry is static, sparse and rooted; it never
     // replaces the meadow's moving grass or puts a sprite across the current.

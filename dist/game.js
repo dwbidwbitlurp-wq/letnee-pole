@@ -224,7 +224,11 @@
         // Solve the damped harmonic oscillator analytically. A spring can't
         // explode or build up drift with uneven frame times. Leaves overshoot
         // a little on release before settling back exactly at the root pose.
-        const a=s.alpha,w=s.w,k=s.k;
+        // Follow a passing body quickly; release more slowly so the first
+        // returning swing is visible after the player has cleared the branch.
+        const rate=s.rate*(s.touch?1.03+.46*s.attack:.74);
+        const a=rate*(s.touch?.49:s.tree?.35:.38), k=rate*rate;
+        const w=Math.sqrt(k-a*a);
         const e=Math.exp(-a*dt), c=Math.cos(w*dt), b=Math.sin(w*dt)/w;
         const dx=s.x-s.tx,dz=s.z-s.tz,vx=s.vx,vz=s.vz;
         s.x=s.tx+e*(dx*c+(vx+a*dx)*b);
@@ -245,7 +249,9 @@
       const fx=dx/len,fz=dz/len;
       // Direct strides push a limb farther than a glancing pass. Absolute
       // speed (not the run key) also keeps sliding and crouching consistent.
-      const pace=.085+.915*Math.pow(clamp((speed-.1)/4.55,0,1),.92);
+      const speedBand=clamp((speed-.1)/4.55,0,1);
+      const pace=(.105+.895*Math.pow(speedBand,.63))*(.91+.09*speedBand);
+      const soundPace=.085+.915*Math.pow(speedBand,.92);
       let soundState=null,soundDrive=0;
       for(const {anchor:a,provider,radius} of near) {
         if(!radius) continue;
@@ -262,10 +268,9 @@
         if(!s) {
           if(this.active.size>=MAX_CONTACTS) continue;
           const tree=provider.kind==='tree';
-          const k=(tree?12:15)*(.72+.28*clamp(a.stiffness??1,.25,2.2));
-          const alpha=k*(tree?.31:.37);
-          s={provider,anchor:a,x:0,z:0,vx:0,vz:0,tx:0,tz:0,touch:0,sounded:0,alpha,
-            w:Math.sqrt(k*k-alpha*alpha),k:k*k,limit:clamp(a.maxBend??(tree?.48:.45),.02,.9)};
+          const rate=(tree?13.5:15)*(.72+.28*clamp(a.stiffness??1,.25,2.2));
+          s={provider,anchor:a,x:0,z:0,vx:0,vz:0,tx:0,tz:0,touch:0,sounded:0,tree,rate,
+            limit:clamp(a.maxBend??(tree?.58:.57),.02,.9)};
           this.active.set(a.id,s);
         }
         if(drive<=s.touch) continue;
@@ -276,14 +281,15 @@
         // doesn't twitch to the other side on crossing the camera axis.
         if(lead<0&&s.x*ux+s.z*uz<0) { ux=s.x;uz=s.z; }
         const scale=s.limit*drive/Math.max(.000001,Math.hypot(ux,uz));
-        s.tx=ux*scale;s.tz=uz*scale;s.touch=drive;
-        if(drive>.12) {
+        s.tx=ux*scale;s.tz=uz*scale;s.touch=drive;s.attack=speedBand;
+        const soundContact=inner*soundPace*(.35+.65*angle);
+        if(soundContact>.12) {
           // Judge the expected stroke once the body really touches. A brisk
           // direct pass shouldn't sound quieter just because its impulse
           // begins a few steps earlier than the centre of contact.
           const across=Math.abs(rx*fz-rz*fx);
-          const sweep=pace*ease(0,.88,1-across/radius)*(.35+.65*angle);
-          const level=Math.max(drive,.44*drive+.56*sweep);
+          const sweep=soundPace*ease(0,.88,1-across/radius)*(.35+.65*angle);
+          const level=Math.max(soundContact,.44*soundContact+.56*sweep);
           if(level>Math.max(s.sounded+.16,soundDrive)) {
             soundDrive=level;soundState=s;
           }

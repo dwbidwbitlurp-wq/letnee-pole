@@ -93,6 +93,13 @@
     return buds*(.68+.32*noise(1.69*x,1.89*z,754212));
   }
 
+  // The sunny verge behind the closest ivory colonies grows taller leaves.
+  // This is a fixed, feathered patch, not a camera-distance or camera-view boost.
+  function foregroundVergeRise(x,z,wood) {
+    if(x< -40 || x> -25 || z< -91 || z> -72 || wood>=.45)return 0.;
+    return .177*grassPocket(x,z,-32.8,-80.9,7.15,8.75)*(1.-cubic(.20,.45,wood));
+  }
+
   // Distinct denser colonies in two woodland openings and along the open
   // stream shoulders. The varied cream tones share the same small head.
   // Irregular bright colonies on the stream-facing slope, not a row along
@@ -641,14 +648,36 @@
     return {positions:[-1,0,.68,1,0,.68,-1,.56,.78,1,.56,.78,0,1,0],
             indices:[0,1,2,2,1,3,2,3,4]};
   }
+  function woodlandRibbon() {
+    // Seven faces nearby, three faces once the extra sections coincide.
+    // These are single blades, not sheets with a pictured clump of grass.
+    const positions=[],indices=[],collapse=[],sparse=undergrass().positions;
+    const profile=[[0,.68,0],[.26,.81,0],[.56,.78,1],[.80,.42,1]];
+    for(let i=0;i<profile.length;i++) {
+      const [y,w,target]=profile[i];
+      for(const side of [-1,1]) {
+        positions.push(side,y,w);
+        const j=target*6+(side===1?3:0);
+        collapse.push(sparse[j],sparse[j+1],sparse[j+2]);
+      }
+      if(i) {
+        const a=i*2-2;
+        indices.push(a,a+1,a+2,a+2,a+1,a+3);
+      }
+    }
+    const apex=positions.length/3;
+    positions.push(0,1,0);collapse.push(0,1,0);
+    indices.push(apex-2,apex-1,apex);
+    return {positions,indices,collapse};
+  }
   function mat() {
     return {positions:[-1,0,1,1,0,1,-1,1,1,1,1,1,0,1,1],
             indices:[0,1,4,0,4,2,4,1,3]};
   }
   // Occasional ripe cylindrical seedheads above bronze-green edge herbs.
-  // Continuous sides keep the heads solid when individual awns get small.
-  // The stalk, three leaves and head share one instanced draw.
-  function seedSpike() {
+  // Continuous sides keep the heads solid when individual glumes get small.
+  // The stalk, three leaves and head still share one instanced draw.
+  function seedSpike(detail=false) {
     const positions=[],indices=[];
     const row=(x,y,z)=>{positions.push(x,y,z);return positions.length/3-1;};
     function ribbon(rows) {
@@ -661,12 +690,13 @@
     }
     ribbon([[1,0,1],[1,.40,.82],[1,.65,.66],[1,.81,.55]]);
     const rings=[[0,.09],[.10,.69],[.23,.99],[.70,1.],[.92,.81],[.982,.43],[1.,.07]];
-    const sides=6;let prev=-1;
+    const sides=8;let prev=-1,firstRing=-1;
     for(const [u,w] of rings) {
       const first=positions.length/3;
+      if(firstRing<0)firstRing=first;
       for(let j=0;j<sides;j++) {
         const a=TAU*j/sides+.20*u;
-        const crown=w*(1.+.044*Math.sin(13.*u+4.43*j));
+        const crown=.61*w*(1.+.044*Math.sin(13.*u+4.43*j));
         row(Math.cos(a)*crown,2+u,Math.sin(a)*crown);
       }
       if(prev>=0)for(let k=0;k<sides;k++) {
@@ -674,17 +704,76 @@
       }
       prev=first;
     }
+    const foot=row(0,2,0),cap=row(0,3,0);
+    for(let k=0;k<sides;k++) {
+      const j=(k+1)%sides;
+      indices.push(firstRing+k,foot,firstRing+j,prev+k,prev+j,cap);
+    }
     for(let i=0;i<3;i++) {
       const y=4+i;
       ribbon([[.04,y,0],[.19,y+.105,0],[.98,y+.24,0],[.67,y+.39,0],[.025,y+.50,0]]);
     }
-    return {positions,indices};
+    const collapse=detail?positions.slice():null,R=random(0x5b62a53);
+    function shell(t) {
+      for(let j=1;j<rings.length;j++){
+        const [u,w]=rings[j],[v,r]=rings[j-1];
+        if(t<=u)return mix(r,w,clamp((t-v)/(u-v)));
+      }
+      return rings[rings.length-1][1];
+    }
+    // The muted core is only a support. Around it, grain shoulders
+    // overlap in staggered whorls and rise distinctly above the surface.
+    // Every extra detailed face collapses to a point for the coarse handoff.
+    function scale(t,a,width,height,extra,hairs) {
+      const w=shell(t);
+      const at=(u,az,r)=>{
+        const x=r*Math.cos(az),z=r*Math.sin(az);
+        if(collapse)collapse.push(...(extra?[0,2+t,0]:[x,2+u,z]));
+        return row(x,2+u,z);
+      };
+      const curl=(R()-.5)*.24;
+      const neck=at(t-.046*height,a,.50*w);
+      const tip=at(t+.076*height,a+curl,.94*shell(t+.048*height));
+      const edge=width*(.23+.085*R()),belly=t+.015*height;
+      const shoulder=[
+        at(belly,a,(1.10+.090*R())*w),
+        at(belly+.009,a+edge,.86*w),
+        at(belly-.002,a,.49*w),
+        at(belly+.011,a-edge,.84*w)
+      ];
+      for(let k=0;k<4;k++){
+        const u=shoulder[k],v=shoulder[(k+1)%4];
+        indices.push(neck,v,u,u,v,tip);
+      }
+      if(hairs){
+        // Fine non-facing tapered awns, swept upwards and slightly to one
+        // side. They have two planes and disappear naturally below a pixel.
+        const tilt=a+curl*.47, base=at(t+.039*height,tilt,.98*w);
+        const mid=[at(t+.077*height,tilt+.026,1.12*w),
+                   at(t+.074*height,tilt-.033,1.12*w),
+                   at(t+.074*height,tilt,1.065*w)];
+        const end=at(t+.127*height,a+curl*1.22,(1.22+.055*R())*w);
+        for(let i=0;i<3;i++){const j=(i+1)%3;indices.push(base,mid[i],mid[j],mid[j],mid[i],end);}
+      }
+    }
+    // Real overlapping grains remain visible in Smooth as well. A second
+    // layer of occasional smaller husks enriches the nearest High shot.
+    for(let j=0;j<8;j++){
+      const n=j===7?3:4, phase=j*1.54+.34*R();
+      for(let k=0;k<n;k++){
+        const t=.044+.855*(j+.16+.58*R())/8;
+        scale(t,phase+TAU*(k+.19*(R()-.5))/n,1.,.84,false,(k+j)%2===0);
+      }
+    }
+    if(detail)for(let j=0;j<19;j++)scale(.087+.80*(j+.22+.51*R())/19,
+      j*2.39996323+.87+.17*(R()-.5),.72,.69,true,true);
+    return {positions,indices,collapse};
   }
 
   // Ivory meadow heads: a rounded corolla with a tucked bottom, small
-  // green sepals and shallow overlapping florets. No flat five-ray cup
-  // or exposed orange pollen disk. The coarse 33-triangle stem and head
-  // are the exact collapse target for the more rounded fine surface.
+  // green sepals and shallow overlapping florets. A second shared-edge
+  // subdivision gives the rim small soft lobes without growing new petals,
+  // changing their pigment, or changing the exact 33-face coarse target.
   function ivoryCrown(detail) {
     const positions=[-1,0,1,1,0,1,-1,.39,.87,1,.39,.87,-1,.72,.68,1,.72,.68,-1,1,.46,1,1,.46];
     const indices=[0,1,2,2,1,3,2,3,4,4,3,5,4,5,6,6,5,7];
@@ -705,25 +794,46 @@
       rings.push(row);
     }
     const top=add(.08,3.02,-.05);
-    const xyz=i=>positions.slice(3*i,3*i+3);
-    function midpoint(a,b) {
-      const A=xyz(a),B=xyz(b),x=.5*(A[0]+B[0]),z=.5*(A[2]+B[2]),y=.5*(A[1]+B[1]);
-      const turn=Math.atan2(z,x);
-      const bulge=1.10+.050*Math.cos(5*turn+8.8*y);
-      return add(x*bulge,y+.041*Math.max(0.,y-2.36)*Math.cos(6*turn),z*bulge,A);
-    }
-    function rounded(a,b,c) {
-      if(!detail) {indices.push(a,b,c);return;}
-      const p=midpoint(a,b),q=midpoint(b,c),r=midpoint(c,a);
-      // The centre retains the original triangle at collapse; the
-      // three corners have zero area, with the original winding.
-      indices.push(a,p,r,p,b,q,r,q,c,p,q,r);
-    }
+    let shell=[];
     for(let i=0;i<6;i++) {
       const j=(i+1)%6,L=rings[0],H=rings[1];
-      rounded(root,L[i],L[j]);rounded(L[j],L[i],H[i]);
-      rounded(L[j],H[i],H[j]);rounded(H[j],H[i],top);
+      shell.push(root,L[i],L[j], L[j],L[i],H[i], L[j],H[i],H[j], H[j],H[i],top);
     }
+    if(detail) for(let pass=0;pass<2;pass++) {
+      const edges=new Map(), refined=[];
+      function midpoint(a,b) {
+        const first=3*Math.min(a,b),second=3*Math.max(a,b);
+        const key=first*1024+second;
+        if(edges.has(key))return edges.get(key);
+        const x=.5*(positions[first]+positions[second]),y=.5*(positions[first+1]+positions[second+1]);
+        const z=.5*(positions[first+2]+positions[second+2]),turn=Math.atan2(z,x);
+        let rim,rise;
+        if(!pass) {
+          rim=1.10+.050*Math.cos(5*turn+8.8*y);
+          rise=.041*Math.max(0.,y-2.36)*Math.cos(6*turn);
+        } else {
+          // Rounded shoulders and a shallow irregular roll on the corolla,
+          // not spikes, detached petals, or geometry on the supporting stem.
+          const u=y-2,shoulder=cubic(.24,.56,u)*(1.-cubic(.79,.99,u));
+          const curl=Math.cos(9*turn+.52*Math.sin(3*turn)+6.3*u);
+          rim=1.012+.027*shoulder*curl;
+          rise=.024*shoulder*(.72*curl+.28*Math.cos(5*turn-7.5*u));
+        }
+        // Every edge collapses to the same endpoint in both adjoining faces.
+        // At the handoff the only surviving faces are the original triangles
+        // with original vertex positions, winding and shader interpolation.
+        const v=add(x*rim,y+rise,z*rim,collapse.slice(first,first+3));
+        edges.set(key,v);
+        return v;
+      }
+      for(let i=0;i<shell.length;i+=3) {
+        const a=shell[i],b=shell[i+1],c=shell[i+2];
+        const p=midpoint(a,b),q=midpoint(b,c),r=midpoint(c,a);
+        refined.push(a,p,r,p,b,q,r,q,c,p,q,r);
+      }
+      shell=refined;
+    }
+    indices.push(...shell);
     for(let j=0;j<3;j++) {
       const a=TAU*j/3,A=Math.cos(a),B=Math.sin(a);
       indices.push(add(-.16*B,4.03,.16*A),add(.16*B,4.03,-.16*A),add(.59*A,4.27,.59*B));
@@ -1054,6 +1164,9 @@ varying float vStandHandoff;
 // Signed lighting of the two faces of a V-shaped grass blade.
 varying float vFoldLight;
 #endif
+#ifdef SPIKE
+varying vec3 vSpikePoint;
+#endif
 
 float sunlight(vec3 p) {
   float shade=1.0;
@@ -1100,20 +1213,6 @@ void main() {
     // resolve over it. Only soften the cutout edges nearby; do not lower
     // the stand or remove it when the eye passes over its world position.
     vStandHandoff=mix(.84,1.,smoothstep(uRange.z,uRange.w,distanceJitter));
-    // Only the new shaded floor mats yield to actual sedge ribbons at
-    // arm's reach. Existing grass panels still have their fixed underlay.
-    if(aSite.z<0.) {
-      float underlay=smoothstep(.52,3.8,distanceJitter);
-      vStandHandoff*=underlay;
-      // Do not lower existing blades while approaching them. The mat
-      // keeps its dimensions until fully covered by the alpha handoff.
-      if(underlay<.004)gate=0.;
-    } else if(aSite.z>=16.) {
-      // Ordinary pre-existing woodland cards preserve their shape and
-      // rooted coverage, but lose only their darkest cutout margins near
-      // the eye where the finer understory now carries the foliage.
-      vStandHandoff*=mix(.72,1.,smoothstep(.72,4.35,distanceJitter));
-    }
   #elif defined(SWARD)
     gate*=smoothstep(uRange.z,uRange.w,distanceJitter);
   #endif
@@ -1416,7 +1515,7 @@ void main() {
       float crest=(1.-abs(samplePoint.x))*(fract(13.612*phase)-.38)*.33;
       pos.y+=t*h*((phase-.5)*.51*samplePoint.x+crest)*gate;
     #endif
-    float value=aSite.z<0.?-1.-aSite.z:mod(aSite.z,16.);
+    float value=aSite.z;
     vec2 panel=vec2(mod(value,4.),3.-floor(value*.25));
     vUV=(panel+vec2(sideFactor+.5,t)*.986+.007)*.25;
     col*=.979+.054*gust+.021*ripple;
@@ -1635,6 +1734,9 @@ void main() {
   #endif
   col*=1.-.085*press.r;
   vColour=col;
+  #ifdef SPIKE
+    vSpikePoint=pos;
+  #endif
   gl_Position=projectionMatrix*viewMatrix*vec4(pos,1.);
   #include <logdepthbuf_vertex>
 }`;
@@ -1657,6 +1759,10 @@ varying float vStandHandoff;
 #ifdef BLADE
 // Signed lighting of the two faces of a V-shaped grass blade.
 varying float vFoldLight;
+#endif
+#ifdef SPIKE
+uniform vec3 uSun;
+varying vec3 vSpikePoint;
 #endif
 #ifdef SWARD
   uniform sampler2D uLeaves;
@@ -1684,7 +1790,7 @@ void main() {
       #ifndef DISTANT_STEMS
         float erosion=.50*(1.-vStandHandoff);
         if(s.a<.056+erosion) discard;
-        covered=smoothstep(.065+erosion,max(.82,.09+erosion),s.a)*smoothstep(.050,.43,vStandHandoff);
+        covered=smoothstep(.065+erosion,max(.82,.09+erosion),s.a);
       #else
         if(s.a<.056) discard;
         covered=smoothstep(.065,.82,s.a);
@@ -1692,7 +1798,7 @@ void main() {
     #else
       float cutoff=mix(.43,.29,smoothstep(3.,49.,vDistance));
       #ifndef DISTANT_STEMS
-        cutoff+=.38*(1.-vStandHandoff)+1.-smoothstep(.050,.43,vStandHandoff);
+        cutoff+=.38*(1.-vStandHandoff);
       #endif
       if(s.a<cutoff) discard;
     #endif
@@ -1762,9 +1868,16 @@ void main() {
     }
   #elif defined(SPIKE)
     if(vUV.y>1.5 && DETAIL_DISTANCE(vDistance)<6.2) {
-      // Slight terraces of glumes in grazing light, not a speckle texture.
+      // Fine achromatic relief follows the actual geometry's light-facing
+      // slopes; there is no painted-on change of pigment at the LOD border.
+      #if __VERSION__ >= 300 || defined(GL_OES_standard_derivatives)
+        vec3 n=cross(dFdx(vSpikePoint),dFdy(vSpikePoint));
+        float facing=abs(dot(n,uSun))*inversesqrt(max(1.e-19,dot(n,n)));
+        c*=1.+.31*(facing-.44)*(1.-smoothstep(3.,7.,vDistance));
+      #endif
       float glumes=.72*sin((vUV.y-2.)*64.+3.7*vUV.x)+.28*sin((vUV.y-2.)*113.-8.1*vUV.x);
-      c*=1.+.069*glumes*(1.-smoothstep(2.6,6.2,DETAIL_DISTANCE(vDistance)));
+      c*=1.+mix(.024,.061,smoothstep(3.,7.,vDistance))
+         *glumes*(1.-smoothstep(2.6,6.2,DETAIL_DISTANCE(vDistance)));
     } else if(vUV.y>=0. && vUV.y<=1.) {
       c+=vec3(.029,.031,.011)*(1.-smoothstep(.0,.13,abs(vUV.x)))*(1.-smoothstep(3.,7.,DETAIL_DISTANCE(vDistance)));
     }
@@ -2106,6 +2219,23 @@ void main() {
   // A small trunk-footprint index, built once with the scene. Clear litter
   // collars are intentional, not failed shade planting, and must stay open
   // even where several crown shadows overlap.
+  function woodlandCover(x,z,woods,shade) {
+    // Seeded groves on the east incline also throw deep shadows where
+    // the broad terrain woodland signal is quite low. Leave open meadow
+    // and flower lookouts outside both the shade habit and this local spur.
+    const east=cubic(89,101,x)*(1.-cubic(140,160,x))*
+      cubic(-46,-34,z)*(1.-cubic(2,14,z));
+    const tree=cubic(.20,.64,woods);
+    const canopy=cubic(.24,.74,shade);
+    return Math.max(tree*canopy,.86*east*cubic(.61,.91,shade));
+  }
+  function woodlandMargin(woods,shade) {
+    // At a dappled edge the taller blades weave into the meadow before
+    // they shorten into shade grass. Tight canopy and bare trunks are
+    // still their own habitat, not an extension of the exposed field.
+    return cubic(.14,.43,woods)*(1.-cubic(.62,.95,woods))*
+      cubic(.12,.38,shade)*(1.-cubic(.66,.93,shade));
+  }
   function woodlandFloor(terrain,ctx) {
     const bins=new Map(),cell=4;
     for(const tree of (ctx.trees?.trees||world.MeadowTreePositions||[])){
@@ -2124,6 +2254,30 @@ void main() {
           for(const [a,c,r2] of b)if((x-a)**2+(z-c)**2<r2)return true;
         }
       return false;
+    };
+    const shade=typeof ctx.treeShade==='function'?ctx.treeShade:terrain.forest;
+    const seedPatch=new Map();
+    intact.seedPatch=(x,z,size)=>{
+      const key=x+':'+z+':'+size;
+      const found=seedPatch.get(key);
+      if(found!==undefined)return found;
+      let eligible=false;
+      for(let j=0;j<3&&!eligible;j++)for(let i=0;i<3;i++) {
+        const X=x+(i*.5)*size,Z=z+(j*.5)*size;
+        const f=terrain.forest?.(X,Z)??0, s=shade?.(X,Z)??0;
+        if(Math.max(woodlandCover(X,Z,f,s),.68*woodlandMargin(f,s))>.056) {
+          eligible=true;break;
+        }
+      }
+      if(seedPatch.size>=4800)seedPatch.delete(seedPatch.keys().next().value);
+      seedPatch.set(key,eligible);
+      return eligible;
+    };
+    intact.bank=(x,z)=>{
+      if(x< -127||x> -64||z< -196||z> -42)return false;
+      if((terrain.creekFace?.(x,z)??0)>.025)return true;
+      const water=terrain.streamAt?.(z);
+      return !!(water?.gate>.12&&Math.abs(x-water.x)<water.half+7.2);
     };
     return intact;
   }
@@ -2179,6 +2333,7 @@ void main() {
       vertexShader:vertexSource, fragmentShader:fragmentSource,
       depthWrite:true, depthTest:true, transparent:false, toneMapped:false
     });
+    if(kind==='SPIKE')material.extensions.derivatives=true;
     const proto=new T.Float32BufferAttribute(model.positions,3);
     const indices=new T.Uint16BufferAttribute(model.indices,1);
     const close=config.detail;
@@ -2339,7 +2494,7 @@ void main() {
       data.addUpdateRange(first<<4,(active-first)<<4);
       data.needsUpdate=true;
     }
-    const cast=!config.trailVerge&&!config.creekFaces&&((kind==='BLADE' && !config.lowWeave)||kind==='LEAF');
+    const cast=!config.trailVerge&&!config.creekFaces&&!config.woodlandBlades&&((kind==='BLADE' && !config.lowWeave)||kind==='LEAF');
     const sun=shared.uSun.value;
     const projectX=-sun.x/sun.y,projectZ=-sun.z/sun.y;
     // The logical area and its stable seed stay small. A few contiguous
@@ -2540,6 +2695,45 @@ void main() {
         const normalRng=random(hash(ix,iz,salt));
         faceTile=!!faceBounds&&bx+tile+1.12>faceBounds.x&&bx-1.12<faceBounds.xEnd&&
                                bz+tile+1.12>faceBounds.z&&bz-1.12<faceBounds.zEnd;
+        if(config.woodlandBlades) {
+          if(!protectedFloor.seedPatch(bx,bz,tile))continue;
+          const local=setup(bx,bz,tile,false,true,false,true), rng=normalRng;
+          for(let i=0;i<count;i++){
+            const x=bx+tile*rng(), z=bz+tile*rng(), q=local(x,z);
+            const margin=woodlandMargin(q.wood,q.occlusion);
+            const cover=Math.max(woodlandCover(x,z,q.wood,q.occlusion),.68*margin);
+            if(cover<.045||protectedFloor(x,z)||protectedFloor.bank(x,z)||
+               terrain.streamBed?.(x,z,.30))continue;
+            const score=Math.hypot(height(x+.65,z)-height(x-.65,z),
+                                   height(x,z+.65)-height(x,z-.65))/1.3;
+            const worn=cubic(.15,.83,q.bare),moist=cubic(.21,.60,q.moist);
+            const tuft=noise(.81*x+.41*z,.74*z-.33*x,716173);
+            const drift=noise(.205*x-.104*z,.176*z+.11*x,76317);
+            const host=cubic(.044,.69,cover)*(.78+.18*moist+.13*worn)*
+                       (.52+.48*cubic(.12,.79,.60*tuft+.40*drift))*
+                       (1.-.88*cubic(.53,.98,score));
+            if(rng()>host)continue;
+            const longer=.5+.5*cubic(.28,.83,.47*drift+.53*tuft);
+            const tuftLength=(.225+.233*longer+.092*rng())*(.62+.48*rng())*
+                             (1.+.32*margin);
+            const spread=.078+.091*tuft;
+            const yaw=q.heading+(rng()-.5)*3.58;
+            const shoots=3+Math.floor((max-2)*rng());
+            for(let j=0;j<shoots;j++){
+              const az=yaw+2.39996323*j+(rng()-.5)*.51,c=Math.cos(az),s=Math.sin(az);
+              const offset=spread*(.17+.83*rng()),px=x+c*offset,pz=z+s*offset;
+              if(protectedFloor(px,pz)||protectedFloor.bank(px,pz)||terrain.streamBed?.(px,pz,.30))continue;
+              const h=tuftLength*(.50+.70*rng()),w=.0078+.0174*rng();
+              const lean=.47+.61*rng()+.15*moist;
+              const age=(rng()<.10?.53:.27*rng())*(.64+.36*q.dry);
+              const tone=.65+.56*rng();
+              emit(px,height(px,pz)-.013,pz,h,c,s,w,lean,
+                   tone*(.232+.231*age),tone*(.412+.082*age),tone*(.101+.113*age),
+                   rng(),q.occlusion,q.light,.49*q.laid+.51*rng(),rng());
+            }
+          }
+          continue;
+        }
         if(config.creekFaces) {
           if(!faceTile||!terrain.creekFacePatch(bx,bz,tile))continue;
           const rng=normalRng, local=setup(bx,bz,tile,false,true,false,true);
@@ -2640,7 +2834,7 @@ void main() {
         if(seated)seated.fill(0);
         const regular=count+frontCount, usual=regular+(seated?seated.length:0);
         const naturalPass=usual+(woods?woodSeats.length:0);
-        const shaded=woods&&protectedFloor;
+        const shaded=woods&&protectedFloor&&config.lowWeave;
         const shadeRng=shaded?random(hash(ix,iz,salt^0x46d5f30)):null;
         const attempts=naturalPass+(shaded?woodSeats.length:0),tileEnd=ptr+suppressed+count*max*16;
         for(let i=0;i<attempts;i++) {
@@ -2683,36 +2877,21 @@ void main() {
             const wear=cubic(.12,.62,q.bare),dark=cubic(.48,.82,q.occlusion);
             const drift=.50+.50*cubic(.23,.77,noise(.61*x+.14*z,.54*z-.17*x,819731));
             const habitat=cubic(.30,.75,q.wood)*dark*moisture*drift*(1.-cubic(.73,1.04,rock));
-            const weave=!!config.lowWeave;
-            const chance=habitat*(weave?.56+.77*wear:.38+.86*wear);
+            const chance=habitat*(.56+.77*wear);
             if(rng()>chance)continue;
             const shadeHeading=q.heading+(rng()-.5)*2.1;
-            if(weave){
-              const n=4+Math.floor(rng()*(max-3)),tuft=(.080+.120*rng())*(.90+.30*moisture);
-              const fan=.89+.44*rng();
-              for(let j=0;j<n;j++){
-                const a=shadeHeading+(j-.5*n)*.81+.45*rng();
-                const c=Math.cos(a),s=Math.sin(a),reach=.022+.075*rng();
-                const px=x+c*reach,pz=z+s*reach;
-                if(protectedFloor(px,pz)||terrain.streamBed?.(px,pz,.30))continue;
-                const brown=rng()<.20, tone=fan*(.68+.54*rng());
-                const h=tuft*(.71+.52*rng()),w=.010+.017*rng();
-                emit(px,height(px,pz)-.01,pz,h,c,s,w,.42+.76*rng(),
-                    (brown?.302:.232)*tone,(brown?.376:.454)*tone,(brown?.113:.099)*tone,
-                    rng(),q.occlusion,q.light,q.laid,rng());
-              }
-            }else{
-              // Low, irregular mossy grass mats overlap the individual
-              // curled tips farther out; use non-flowering atlas panels.
-              const a=shadeHeading,c=Math.cos(a),s=Math.sin(a);
-              const width=.33+.24*rng();
-              if(protectedFloor(x+.33*c*width,z+.33*s*width)||
-                 protectedFloor(x-.33*c*width,z-.33*s*width))continue;
-              const y=height(x,z),h=.095+.082*rng();
-              const slope=height(x+c*width*.5,z+s*width*.5)-height(x-c*width*.5,z-s*width*.5);
-              const tone=.61+.25*rng();
-              emit(x,y-.025,z,h,c,s,width,slope,tone,tone*.98,q.laid,rng(),
-                   q.occlusion,.31+.69*q.light,-1-((rng()*7)|0),q.heading+(rng()-.5)*1.32);
+            const n=4+Math.floor(rng()*(max-3)),tuft=(.080+.120*rng())*(.90+.30*moisture);
+            const fan=.89+.44*rng();
+            for(let j=0;j<n;j++){
+              const a=shadeHeading+(j-.5*n)*.81+.45*rng();
+              const c=Math.cos(a),s=Math.sin(a),reach=.022+.075*rng();
+              const px=x+c*reach,pz=z+s*reach;
+              if(protectedFloor(px,pz)||terrain.streamBed?.(px,pz,.30))continue;
+              const brown=rng()<.20, tone=fan*(.68+.54*rng());
+              const h=tuft*(.71+.52*rng()),w=.010+.017*rng();
+              emit(px,height(px,pz)-.01,pz,h,c,s,w,.42+.76*rng(),
+                  (brown?.302:.232)*tone,(brown?.376:.454)*tone,(brown?.113:.099)*tone,
+                  rng(),q.occlusion,q.light,q.laid,rng());
             }
             continue;
           }
@@ -2738,6 +2917,7 @@ void main() {
                            (1.-cubic(.56,.86,q.bare));
             if(rng()>recovery)continue;
           }
+          const vergeRise=!infill&&(kind==='BLADE'||kind==='ARCH') ? foregroundVergeRise(x,z,q.wood) : 0.;
           if(config.lowWeave) {
             // A separate fan of younger, shorter, tangled leaves around the
             // roots. The upper canopy can bend without opening a hole to soil.
@@ -2752,7 +2932,7 @@ void main() {
               const a=a0+(.26+.74*(1.-q.laid))*(j-n*.5)*1.01+.5*rng();
               const c=Math.cos(a),s=Math.sin(a);
               const reach=.011+.069*rng(),px=x+c*reach,pz=z+s*reach;
-              const h=baseLength*(.72+.65*rng());
+              const h=baseLength*(.72+.65*rng())*(1.+.47*vergeRise);
               const w=(.0057+.0118*rng())*scale*mix(1.,q.bladeWidth,.67);
               const lean=.34+.78*rng()+.13*q.laid;
               const v=tone*(.72+.53*rng());
@@ -2789,7 +2969,7 @@ void main() {
               const raw=Math.min(1.22,(.18+.96*Math.pow(rng(),1.03))*(1.-.42*fine)+.165*curl);
               const lean=fallen ? 1.21+.068*rng() : mix(raw,1.14+.15*rng(),bending);
               const vigor=mix(q.bladeHeight,1.,fallen?.71:.13*q.laid);
-              const h=Math.min(.90,Math.max(.085,size*(.69+.66*rng())*(1.-.115*lean)*(1.+.21*fine-.083*curl)*vigor));
+              const h=Math.min(.90,Math.max(.085,size*(.69+.66*rng())*(1.-.115*lean)*(1.+.21*fine-.083*curl)*vigor))*(1.+vergeRise);
               const t=straw ? .76+.20*rng() : golden;
               const gain=(.66+.54*rng())*strength;
               const light=q.bladeSun*(straw?.40:1.);
@@ -2815,7 +2995,7 @@ void main() {
               const theta=base+(j-.5*(fan-1))*(.36+.30*rng());
               const c=Math.cos(theta),s=Math.sin(theta),offset=fan===1?0:.014+.052*rng();
               const px=x+c*offset,pz=z+s*offset;
-              const h=Math.min(.86,growth*(.84+.32*rng()));
+              const h=Math.min(.86,growth*(.84+.32*rng()))*(1.+.83*vergeRise);
               const w=(.009+.0115*rng())*scale*q.bladeWidth;
               const light=tone*(.86+.25*rng()),over=.72*q.laid+.28*rng();
               emit(px,height(px,pz)-.011,pz,h,c,s,w,.76+.64*rng(),
@@ -2947,12 +3127,19 @@ void main() {
             const panel=config.texture ? (flowerCard?crownPanel:Math.floor(pick*12))
                                        : Math.floor(pick*16);
             const fresh=q.fresh*(distant?.31:1.);
-            // Flag only former woodland panels: the atlas cell remains the
-            // same. Never alter the cheerful meadow or the dressed tread.
-            const woodCard=protectedFloor&&q.wood>.51&&q.occlusion>.59&&!protectedFloor(x,z);
-            emit(x,height(x,z)-.026,z,h,c,s,w,slope,tone*(.92+.19*q.dry+.65*bright+.192*fresh),
-                 tone*(1.+bright+.419*fresh),q.laid,rng(),q.occlusion,
-                 .22+.78*q.light,panel+(woodCard?16:0),q.heading+(rng()-.5)*1.32);
+            const phase=rng(), azimuth=q.heading+(rng()-.5)*1.32;
+            // Do not emit dark sheet clumps underneath the real shade
+            // stand. Both seed draws remain unconditional so no meadow
+            // stem or surviving woodland card moves when it is removed.
+            const woods=protectedFloor&&!distant?woodlandCover(x,z,q.wood,q.occlusion):0.;
+            const sheetCut=.993*cubic(.12,.72,woods);
+            if(sheetCut>0. && hash(x*10391|0,z*18773|0,53459)*2.3283064365386963e-10<sheetCut) {
+              suppressed+=16;
+            } else {
+              emit(x,height(x,z)-.026,z,h,c,s,w,slope,tone*(.92+.19*q.dry+.65*bright+.192*fresh),
+                   tone*(1.+bright+.419*fresh),q.laid,phase,q.occlusion,
+                   .22+.78*q.light,panel,azimuth);
+            }
             if(occupancy)occupancy[Math.floor((x-bx)*binScale)+fillBins*Math.floor((z-bz)*binScale)]++;
           } else {
             const flower=kind==='BLOOM';
@@ -3105,7 +3292,8 @@ void main() {
         const key=i+65536*j;
         if(cells.has(key) || !near(i,j,x,z) ||
             (config.trailVerge&&!terrain.pathPatch(i*size,j*size,size)) ||
-            (config.creekFaces&&!terrain.creekFacePatch(i*size,j*size,size))) continue;
+            (config.creekFaces&&!terrain.creekFacePatch(i*size,j*size,size)) ||
+            (config.woodlandBlades&&!protectedFloor.seedPatch(i*size,j*size,size))) continue;
         const cell=spare.pop()||createCell();
         stream.stage(cell,i,j,size,visibleRadius,fill);
         cells.set(key,cell);
@@ -3120,7 +3308,7 @@ void main() {
       }
       cells.clear(); spare.length=0; material.dispose();
     }
-    return {move,dispose,cull,kind:config.trailVerge||config.creekFaces?'RESERVE':config.lowWeave?'YOUNG':kind,cells};
+    return {move,dispose,cull,kind:config.trailVerge||config.creekFaces||config.woodlandBlades?'RESERVE':config.lowWeave?'YOUNG':kind,cells};
   }
 
   function build(ctx) {
@@ -3176,7 +3364,7 @@ void main() {
       // Keep the 2.5 m seed patches and their direct buffers; grouping the
       // dense fescues would invalidate more draw data on each turn.
       if(high&&options.kind==='BLADE')options.prewarm=1.48;
-      options.packed=budget.packed!==false && (options.kind!=='BLADE'||!!options.lowWeave||!!options.trailVerge||!!options.creekFaces);
+      options.packed=budget.packed!==false && (options.kind!=='BLADE'||!!options.lowWeave||!!options.trailVerge||!!options.creekFaces||!!options.woodlandBlades);
       options.fragmentWeather=ctx.renderer?.capabilities?.maxVertexTextures<5
                            && options.kind!=='SWARD' && options.kind!=='THATCH';
       if(options.compact===undefined && options.kind!=='SWARD')
@@ -3191,7 +3379,7 @@ void main() {
       }
       options.inner*=reach; options.outer*=reach;
       layers.push(makeLayer(T,group,terrain,setup,shared,stream,options,model,
-        options.woodFill?keepForestFloor:null));
+        options.woodFill||options.woodlandBlades?keepForestFloor:null));
     }
     // High resolves whole curls before they reach the near sightline.
     // The full-size ring leads the vertex morph; that morph finishes before
@@ -3234,8 +3422,9 @@ void main() {
       density:quality(2.7,2.05,1.25),inner:quality(20,8,5.8),outer:quality(32.4,13,9.3),
       scale:quality(1.,1.02,1.1),order:2,focus:quality(13.2,5.6,0),focusTail:high?.90:undefined,
       detail:low?null:crown(true,true)},crown(true));
-    if(!low)layer({kind:'SPIKE',label:'ripened seedheads',size:7,max:mid?4:5,salt:740893,
-      density:mid?.19:.25,inner:mid?11.2:27.2,outer:mid?17.1:41.6,order:2},seedSpike());
+    layer({kind:'SPIKE',label:'ripened seedheads',size:7,max:quality(5,4,3),salt:740893,
+      density:quality(.25,.19,.122),inner:quality(27.2,11.2,7.8),outer:quality(41.6,17.1,13.4),order:2,
+      focus:mid?5.9:9.5,fullDetail:mid?3.9:6.7,detail:low?null:seedSpike(true)},seedSpike());
     // Carry the existing rooted card bed farther beneath the individual
     // blades, but overlap the outer textured layer instead of doubling its
     // world radius. All candidate seeds, heights and densities stay fixed.
@@ -3245,6 +3434,11 @@ void main() {
     layer({kind:'SWARD',texture:distantAtlas,label:'outer meadow',size:quality(17,15,12),max:1,salt:48357,
       density:quality(6.95,5.42,4.1),infill:quality(1.42,.40,0),inner:quality(62,46,32),outer:quality(87,68,50),
       start:quality(18,7.8,5),end:quality(34,16.4,12),scale:quality(.96,1.10,1.27),order:4},mat());
+    if(terrain.forest)layer({kind:'BLADE',label:'rooted woodland grass',woodlandBlades:true,
+      size:5,max:quality(6,5,5),salt:1877691,density:quality(39,42,45),
+      inner:quality(29,24,21),outer:quality(43,35,30),
+      focus:quality(15.54,10.05,7.36),fullDetail:quality(13.64,8.85,6.45),
+      focusTail:high?.42:undefined,order:2,detail:woodlandRibbon()},undergrass());
     if(terrain.pathVerge&&terrain.pathPatch) {
       // Permanent world locations, full polygons at every admitted range.
       // The layer is absent from ordinary tiles, even with High's wider view.

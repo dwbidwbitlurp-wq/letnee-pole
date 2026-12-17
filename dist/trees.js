@@ -1168,8 +1168,8 @@
         const extent=thick?max(.075,solidRadius):max(.105,radius*.66);
         cells.set(cell,{id:id+key,x,y,z,yMin:y-extent,yMax:y+extent,radius,
           solidRadius,stiffness:thick?.86:min(.64,.22+width*2.85),
-          maxBend:thick?.075:max(.21,.46-width*2.2),kind:'tree',
-          pivot,p,tree,weight,shadeRadius:thick?.50:clamp(radius*1.75+.17)*.87+.28});
+          maxBend:thick?.075:max(.26,.69-width*3.1),kind:'tree',
+          pivot,p,tree,weight,shadeRadius:thick?.50:clamp(radius*1.85+.22)*.95+.34});
       }
       for(let j=0;j<shape.wood.length;j++){
         const b=shape.wood[j],points=b.pts;
@@ -1181,7 +1181,7 @@
           for(let k=0;k<N;k++){
             const f=(k+.5)/N,width=tree.width*lerp(b.widths[seg-1],b.widths[seg],f);
             const thick=width>.074&&b.order<=2;
-            put(`stem:${j}:${seg}:${k}`,mid(a,c,f),pivot,thick?max(.17,width+.065):.235,thick,width);
+            put(`stem:${j}:${seg}:${k}`,mid(a,c,f),pivot,thick?max(.17,width+.065):.264,thick,width);
           }
         }
       }
@@ -1195,7 +1195,7 @@
           const pivot=world(tuft.base);
           const sample=add(s.p,s.dir,.56*s.l);
           if(tree.tall<.651&&s.atlas<8)sample[1]=s.p[1]+1.04*(sample[1]-s.p[1])-.102*.56*.56;
-          const p=world(sample), radius=max(.185,min(.39,s.width*tree.width*.48));
+          const p=world(sample), radius=max(.21,min(.455,s.width*tree.width*.56));
           put(`leaf:${j}:${k}`,p,pivot,radius,false,.011);
         }
       }

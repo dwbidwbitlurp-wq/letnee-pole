@@ -1839,6 +1839,10 @@
     varying vec2 vSlope;
     varying float vRise;
     varying float vBladeV;
+    #ifdef TRUE_RIBBONS
+      uniform float gViewPixels;
+      varying float vBladeSeed;
+    #endif
     void main() {
       vec3 eye=cameraPosition-shoot.xyz;
       float d=length(eye);
@@ -1850,6 +1854,48 @@
         gl_Position=vec4(-2.,-2.,0.,1.);
         return;
       }
+      #ifdef TRUE_RIBBONS
+        // The shared cluster is only an instancing origin. Each blade has
+        // its own seat, direction, width, length and two-segment bent profile.
+        // None of those bases depends on the viewer or the wind.
+        float id=position.z, t=position.y;
+        float seed=fract(.669*blade.w+.514*tone.b+.61803399*(id+1.));
+        float reach=fract(5.41*seed+.79*tone.g);
+        float habit=fract(15.79*seed+.46*tone.r);
+        float angle=6.2831853*fract(tone.b+.38196601*id+.067*habit);
+        vec2 axis=vec2(cos(angle),sin(angle)), side=vec2(-axis.y,axis.x);
+        vec2 seat=(.07+.47*sqrt(reach))*blade.z*(axis*.94+side*(habit-.5)*.51);
+        vec2 xz=shoot.xz+seat;
+        float tall=shoot.w*(.72+.28*habit);
+        float pixels=tall*projectionMatrix[1][1]*gViewPixels*.5/max(1.,d);
+        float aperture=smoothstep(.56,1.56,pixels);
+        float arrive=smoothstep(.065+.19*seed,.78+.19*seed,energy)*aperture;
+        if(arrive<.012){gl_Position=vec4(-2.,-2.,0.,1.);return;}
+        float gust=sin(.43*xz.x+.145*xz.y-1.08*gClock)
+                  +.31*sin(.82*xz.x-.54*xz.y-1.69*gClock);
+        // A small screen-coverage allowance keeps the narrow ribbons from
+        // flickering out at normal FOV, without making broad alpha quads.
+        float halfWidth=(.021+.033*reach)*mix(1.34,1.,smoothstep(1.,3.,pixels));
+        float lean=tall*(.21+.53*reach)*t*t;
+        vec2 offset=seat+axis*lean+side*(position.x*halfWidth*(1.-.53*t))
+                    +vec2(1.,.34)*(.031*gust*t*t);
+        float h=shoot.y+dot(seat,blade.xy)-.026+t*tall*(1.-.09*reach*t*t);
+        vec4 mvPosition=modelViewMatrix*vec4(shoot.x+offset.x,h,shoot.z+offset.y,1.);
+        gl_Position=projectionMatrix*mvPosition;
+        #include <fog_vertex>
+        vSlope=xz;
+        vRise=arrive;
+        vBladeV=t;
+        vBladeSeed=fract(5.3*habit+.27*seed);
+        float lambert=max(0.,dot(gLight,normalize(vec3(-blade.x,1.,-blade.y))));
+        float light=(.54+.77*lambert)*(.781+.434*tone.g)*(1.-.745*tone.a);
+        vec3 pigment=mix(vec3(.098,.143,.024),vec3(.043,.089,.009),tone.r);
+        pigment=mix(pigment,vec3(.107,.129,.027),.45*smoothstep(.85,1.,seed));
+        // Stable narrow-leaf illumination. The tips catch diffuse daylight;
+        // no eye-facing atlas colour or baked black silhouette is involved.
+        float leafSide=.95+.12*abs(dot(side,gLight.xz));
+        vTurf=pigment*light*leafSide*(.77+.75*t+.20*(habit-.5))*seasonTint(xz,tone.r);
+      #else
       // The line across the root follows the real slope, not a level plane.
       vec2 side=vec2(eye.z,-eye.x)/max(.1,length(eye.xz));
       vec2 spread=side*blade.z*position.x;
@@ -1875,6 +1921,7 @@
       float lambert=max(.0,dot(gLight,normalize(vec3(-blade.x,1.,-blade.y))));
       float light=(.54+.77*lambert)*(.781+.434*tone.g)*(1.-.745*tone.a);
       vTurf=mix(vec3(.098,.143,.024),vec3(.043,.089,.009),tone.r)*light*seasonTint(xz,tone.r);
+      #endif
     }
   `;
   const fringeFragment=`
@@ -1888,7 +1935,21 @@
     varying vec2 vSlope;
     varying float vRise;
     varying float vBladeV;
+    #ifdef TRUE_RIBBONS
+      varying float vBladeSeed;
+    #endif
     void main() {
+      #ifdef TRUE_RIBBONS
+        #ifdef RIBBON_AA
+          float surfaceAlpha=vRise;
+        #else
+          // A stable threshold belongs to a blade, not a screen pixel.
+          if(vRise<.07+.91*vBladeSeed)discard;
+          float surfaceAlpha=1.;
+        #endif
+        float cloud=texture2D(gWeather,(vSlope-vec2(5.2,1.77)*gClock)/9600.).r;
+        gl_FragColor=vec4(vTurf*(1.02-.18*cloud),surfaceAlpha);
+      #else
       vec4 p=texture2D(strokes,vCellUV);
       float stalk=smoothstep(.025,.20,vBladeV);
       float fade=1.-vRise;
@@ -1905,6 +1966,7 @@
       vec3 colour=vTurf*vec3(1.+warm*.52,1.,1.-warm*.36);
       colour+=vec3(.24,.119,.003)*traits.g*(.22+.78*smoothstep(.14,.55,traits.g));
       gl_FragColor=vec4(colour*sheen*(1.02-.18*sun),1.);
+      #endif
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
       #include <fog_fragment>
@@ -1919,16 +1981,20 @@
     const scale=ctx.grassBudget?.outerScale;
     const reach=Number.isFinite(scale)?max(.8,min(1.25,scale)):1;
     const thick=!low&&!mid;
-    const start=(low?28:mid?34:42)*reach,full=(low?48:mid?58:77)*reach;
-    const strokes=makeFringeTexture(T);
-    strokes.anisotropy=min(3,ctx.renderer?.capabilities?.getMaxAnisotropy?.()||1);
+    const start=(low?28:mid?34:38)*reach,full=(low?48:mid?58:71)*reach;
+    const aa=thick&&!!ctx.renderer?.getContext?.()?.getContextAttributes?.()?.antialias;
+    const strokes=thick?null:makeFringeTexture(T);
+    if(strokes)strokes.anisotropy=min(3,ctx.renderer?.capabilities?.getMaxAnisotropy?.()||1);
     const group=new T.Group();
     group.name='Bent seed heads / outer pasture';
     const mat=new T.ShaderMaterial({
       name:'Distant meadow / backlit clumps',
+      defines:thick?{TRUE_RIBBONS:1,...(aa?{RIBBON_AA:1}:{})}:{},
+      alphaToCoverage:aa,
       uniforms:{
         ...T.UniformsUtils.clone(T.UniformsLib.fog),
         strokes:{value:strokes},
+        gViewPixels:{value:ctx.renderer?.domElement?.height||720},
         gClock:land.uniforms.gClock, gWeather:land.uniforms.gWeather,
         gBand:{value:new T.Vector4(start,full,thick?210:small?141:181,thick?258:small?175:223)},
         gLight:{value:ctx.sunDirection||new T.Vector3(-.44,.69,-.57).normalize()}
@@ -1962,7 +2028,7 @@
         const s=result[membership[j]],k=j*4;
         const u=blade[k]-s.dx,v=blade[k+1]-s.dz;
         const y=source[k+1]-s.dx*(source[k]-s.x)-s.dz*(source[k+2]-s.z);
-        const pad=blade[k+2]*.5*Math.sqrt(u*u+v*v)+abs(s.dx+.34*s.dz)*.09+.041;
+        const pad=blade[k+2]*(thick?.61:.5)*Math.sqrt(u*u+v*v)+abs(s.dx+.34*s.dz)*.09+.041;
         s.lo=min(s.lo,y-pad);s.hi=max(s.hi,y+source[k+3]+pad);
       }
       for(let j=0;j<list.length;j++){
@@ -1990,8 +2056,14 @@
     }
     const capacity=n*n*(thick?2:1);
     const membership=new Uint8Array(capacity);
-    const qa=new T.Float32BufferAttribute([-.5,0,0,.5,0,0,.5,1,0,-.5,1,0],3);
-    const qi=new T.Uint16BufferAttribute([0,1,2,2,3,0],1);
+    const ribbonPositions=[],ribbonIndices=[];
+    if(thick)for(let k=0;k<10;k++){
+      const o=k*5;
+      ribbonPositions.push(-1,0,k,1,0,k,-1,.54,k,1,.54,k,0,1,k);
+      ribbonIndices.push(o,o+1,o+2,o+1,o+3,o+2,o+2,o+3,o+4);
+    }
+    const qa=new T.Float32BufferAttribute(thick?ribbonPositions:[-.5,0,0,.5,0,0,.5,1,0,-.5,1,0],3);
+    const qi=new T.Uint16BufferAttribute(thick?ribbonIndices:[0,1,2,2,3,0],1);
     // A jittered, stable field in compact culling groups. Far-frustum clumps
     // cost no rasterisation even while looking back across the whole valley.
     for(let j=-3;j<3;j++)for(let i=-4;i<4;i++) {
@@ -2007,7 +2079,7 @@
         if(extra){
           // Keep the existing pasture untouched. Drop a second group only
           // into the gaps between four original cells, never directly onto
-          // a standing tuft. Resolves at ~80–250 m with the same two faces.
+          // a standing tuft. The roots stay fixed if grass detail changes.
           const chance=hash(a-1051,b+923);
           if(chance<-.43)continue;
           openFill=chance<-.22;
@@ -2081,7 +2153,7 @@
       for(let f=0;f<count*4;f+=4) {
         const y=origins[f+1]-dx*(origins[f]-cx)-dz*(origins[f+2]-cz);
         const u=blades[f]-dx,v=blades[f+1]-dz;
-        const pad=blades[f+2]*.5*Math.sqrt(u*u+v*v)+abs(dx+.34*dz)*.09+.04;
+        const pad=blades[f+2]*(thick?.61:.5)*Math.sqrt(u*u+v*v)+abs(dx+.34*dz)*.09+.04;
         lo=min(lo,y-pad);hi=max(hi,y+origins[f+3]+pad);
       }
       const box=prism(cx,(lo+hi)*.5,cz,dx,dz,span*.5+3,(hi-lo)*.5,span*.5+3);
@@ -2095,6 +2167,7 @@
     function update(frustum,horizon,changed) {
       if(!ctx.camera)return;
       const eye=ctx.camera.position;
+      mat.uniforms.gViewPixels.value=ctx.renderer?.domElement?.height||720;
       const relight=!lit&&typeof ctx.treeShade==='function';
       if(!changed&&!relight)return;
       for(const{mesh,shoot,tint,x,z,prism,list,front,batch,geometry} of blocks) {
@@ -2122,7 +2195,7 @@
     function dispose(){
       ctx.scene.remove(group);
       for(const {variants} of blocks)for(const g of variants)if(g)g.dispose();
-      strokes.dispose(); mat.dispose();
+      strokes?.dispose(); mat.dispose();
     }
     return {update,dispose};
   }

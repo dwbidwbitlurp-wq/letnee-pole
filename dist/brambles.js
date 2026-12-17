@@ -14,7 +14,7 @@
   function rng(n) { return () => {n=(n+0x9e3779b9)|0;let v=Math.imul(n^(n>>>16),0x21f0aaad);v=Math.imul(v^(v>>>15),0x735a2d97);return ((v^(v>>>15))>>>0)/4294967296;}; }
   const Y=[0,1,0],X=[1,0,0];
   const palette={twig:[81,71,44],greenTwig:[90,91,48],oldTwig:[87,54,46],
-    leaf:[48,82,32],lightLeaf:[63,98,37],youngLeaf:[79,112,43],calyx:[94,93,43],
+    leaf:[44,68,34],lightLeaf:[56,80,40],youngLeaf:[69,92,47],calyx:[94,93,43],
     fruit:[[41,32,50],[97,38,61],[142,57,51],[119,116,67]]};
   const linear=Array.from({length:256},(_,i)=>{const s=i/255;return s<=.04045?s/12.92:((s+.055)/1.055)**2.4;});
   // A single small, mipmapped cuticle for the real leaflets. Central and
@@ -74,8 +74,8 @@
         +.040*net+.048*(R()-.5)+facets;
       const edge=clamp((off-.63)/.37);
       data[index]=Math.round(255*clamp(value+.052*rib+.040*major-.020*edge));
-      data[index+1]=Math.round(255*clamp(value+.042+.021*major-.016*edge));
-      data[index+2]=Math.round(255*clamp(value-.112*rib-.065*major-.02*edge));
+      data[index+1]=Math.round(255*clamp(value+.024+.019*major-.016*edge));
+      data[index+2]=Math.round(255*clamp(value-.085*rib-.051*major-.02*edge));
       data[index+3]=255;
     }
     const tex=new T.DataTexture(data,n,n,T.RGBAFormat);tex.name='Bramble / palmate cuticle';
@@ -322,6 +322,7 @@
     function head(base,direction,len,r,colour,tint){
       const rand=rng(Math.floor(R()*4294967296));
       const [D,U,V]=frame(direction),twist=rand()*TAU,arc=(rand()-.5)*.24*len;
+      const shellR=rng(Math.floor(rand()*4294967296));
       const axis=t=>add(add(base,D,len*t),U,arc*t*t);
       const flare=t=>.17+.87*Math.pow(Math.sin(Math.PI*Math.pow(clamp(t),.77)),.58);
       const seed=(p,k)=>vertex(p,colour,k*tint,.993,.007);
@@ -336,10 +337,10 @@
         for(let k=0;k<=sections;k++){
           const t=k/sections,p=axis(t),row=[],phase=.21*(k%2);
           for(let j=0;j<sides;j++){
-            const a=TAU*(j+phase)/sides+twist,rr=r*size*flare(t)*(.90+.21*rand());
-            // Shade the grooves between husks; the compact distance mesh
-            // preserves the same irregular taper without separate grain rows.
-            const shade=low ? .73+.185*t+.13*rand() : .46+.21*t+.14*rand();
+            const a=TAU*(j+phase)/sides+twist,rr=r*size*flare(t)*(.94+.13*shellR());
+            // The body is a core, not the finished silhouette. Keep seed
+            // shoulders above it on every side, even in Smooth mode.
+            const shade=low ? .73+.185*t+.13*shellR() : .46+.21*t+.14*shellR();
             row.push(seed(add(add(p,U,rr*cos(a)),V,rr*sin(a)),shade));
           }
           if(last)join(last,row);else fan(row,seed(axis(-.012),.60),true);
@@ -355,9 +356,9 @@
         const tip=add(add(axis(t),rad,rim*1.07),D,ell*.60);
         const tilt=add(add(tip,belt,(rand()-.5)*rim*.35),rad,rim*(.04+.09*rand()));
         const stem=unit(diff(tilt,root)),b=unit(cross(stem,rad)),s=cross(stem,b);
-        const crossSize=r*(.195+.11*rand())*(.50+.50*flare(t));
+        const crossSize=r*((small?.23:.205)+.11*rand())*(.50+.50*flare(t));
         const ochre=.80+.25*rand()+.085*t,layers=small?[.51]:[.30,.64];
-        const sides=small?3:4,phase=rand()*.65;
+        const sides=4,phase=rand()*.65;
         let last;
         for(const u of layers){
           // Convex paired husks, slightly inflated on the exposed shoulder
@@ -385,16 +386,17 @@
         }
       }
       if(low){
-        body(5,5,.88);
-        // Small angular but volumetric glumes catch three different
-        // normals in the low mesh, at nearly the original triangle budget.
-        for(let j=0;j<14;j++){
-          const t=.035+.92*(j+(.15+.65*rand()))/14;
-          glume(t,twist+j*2.39996323,.92+.09*rand(),true);
+        body(6,7,.80);
+        // Actual convex four-sided seed shoulders ring the whole head.
+        // These are a low-budget volume, not camera cards, for Smooth and
+        // distant High; the alternating heights keep the head from striping.
+        for(let j=0;j<18;j++){
+          const t=.035+.91*(j+(.14+.65*rand()))/18;
+          glume(t,twist+j*2.39996323,.93+.09*rand(),true);
         }
         return;
       }
-      body(5,6,.58);
+      body(6,7,.64);
       // Uneven helical whorls overlap longitudinally around the whole head.
       // Ring count / rotation variations break the manufactured silhouette.
       const bands=9+(rand()<.50?0:1);
@@ -582,7 +584,7 @@
     for(const o of list)if(o.variant>=2)o.contact={
       id:'edge:'+o.x.toFixed(5)+':'+o.z.toFixed(5),x:o.x,z:o.z,
       yMin:o.y+.12*o.s,yMax:o.y+.99*o.s,radius:.72*o.s,
-      stiffness:.68,maxBend:.38
+      stiffness:.68,maxBend:.56
     };
     const stamp=new T.Object3D(),live=[];let lastX=Infinity,lastZ=Infinity,lastZoom=0;
     function update(t){
@@ -601,10 +603,10 @@
         const dd=(row.x-x)**2+(row.z-z)**2;if(dd>=rr)continue;
         const a=clamp((far-Math.sqrt(dd))/(far-fade)),s=row.s*a*a*(3-2*a);
         stamp.position.set(row.x,row.y,row.z);stamp.rotation.y=row.a;stamp.scale.setScalar(s);stamp.updateMatrix();
-        // Below 9 m the branch tips and individual seeds have room to
-        // resolve. Beyond that the stems remain, but the tiny grain mesh
-        // is not worth submitting. Identical growth keeps the switch quiet.
-        const detailLimit=(row.variant<2?(row.detail?7.20:6.60):(row.detail?9.8:8.6))*zoom;
+        // Tall heads hold the fine husks through the near woodland walk.
+        // Beyond the hysteresis band both meshes keep the same stem, axial
+        // taper and straw palette; only the number of grains falls off.
+        const detailLimit=(row.variant<2?(row.detail?10.2:9.3):(row.detail?9.8:8.6))*zoom;
         row.detail=!low&&dd<detailLimit*detailLimit;
         const m=mesh[row.variant+(low||row.detail?0:4)],slot=m.count++;
         m.setMatrixAt(slot,stamp.matrix);writeFlex(ctx,row,m,slot,false);
@@ -645,8 +647,8 @@
       return false;
     }
     const height=terrain.height;
-    function bed(x,z){
-      if(x<-220||x>220||z<-390||z>110||blocked(x,z))return null;
+    function bed(x,z,field=false){
+      if((field?(x<-224||x>224||z<-397||z>114):(x<-220||x>220||z<-390||z>110))||blocked(x,z))return null;
       const y=height(x,z);
       const dx=height(x+.64,z)-height(x-.64,z),dz=height(x,z+.64)-height(x,z-.64);
       const grade=Math.hypot(dx,dz)/1.28;
@@ -710,6 +712,80 @@
           kind:Math.floor(3*R())});
       }
     }
+    scatterFields(terrain,stands,bed);
+  }
+
+  function scatterFields(terrain,stands,bed){
+    // Samples are continuous and independently seeded from woodland stands.
+    // The overlapping reaches follow the terrain's large open areas rather
+    // than repeating a rectangular planting step across the central meadow.
+    // [west, east, north, south, colonies, quiet distance]
+    const reaches=[
+      [8,19,17,31,1,16],               // an off-axis first discovery from spawn
+      [-220,-148,-147,-37,6,25],       // north and south of the west coppice
+      [-222,-147,-31,108,7,27],
+      [-158,-103,-146,108,9,28],       // west of the brook, above and below the copse
+      [-94,-57,-163,-118,3,17],        // enclosed wet meadow north of the brook bend
+      [-88,-17,-118,-24,7,24],         // flower slopes south of the wooded ridge
+      [-92,-12,-30,112,8,27],          // broad west and southwest pasture
+      [-38,54,-84,39,9,25],            // central slope, not just its edge
+      [-46,84,-135,-76,7,26],          // upper cuts below the northern forest
+      [-38,56,36,113,6,25],            // hillside behind starting view
+      [50,132,-128,-48,7,24],          // east meadows on both sides of the trail grove
+      [44,137,-49,110,9,27],
+      [126,222,-135,-35,7,26],         // lower and upper far-eastern grazing reaches
+      [131,223,-37,113,9,26],
+      [-195,-154,-396,-389,1,14],      // small, genuinely walkable north boundary pockets
+      [111,121,-395,-373,1,14]
+    ];
+    const R=rng(0xd2fc1749),newCentres=[];
+    const canopy=(x,z)=>terrain.forest(x,z)*(1-(terrain.clearing?.(x,z)??0));
+    const inside=(x,z,cx,cz,r)=>(x-cx)**2+(z-cz)**2<r*r;
+    for(let i=0;i<reaches.length;i++){
+      const [x0,x1,z0,z1,goal,gap]=reaches[i],northern=i>=reaches.length-2;
+      let found=0;
+      for(let trial=0;trial<goal*68&&found<goal;trial++){
+        const x=mix(x0,x1,R()),z=mix(z0,z1,R()),wet=terrain.humidity(x,z),space=gap*(.85+.29*R());
+        if(canopy(x,z)>.085||wet<.135||wet>.975)continue;
+        // Keep authored reference foregrounds, creek and tread unobscured.
+        // Deep, separate pasture hollows either side are intentionally open.
+        if(inside(x,z,-33.5,-77.7,12.5)||inside(x,z,-91,-88,13.)||
+          inside(x,z,-3,-101,10.)||inside(x,z,91,-4,12.)||
+          (x>-6.7&&x<6.7&&z>-17&&z<34))continue;
+        let open=0;
+        for(let j=0;j<6;j++){
+          const a=j*TAU/6,rad=northern?4.8:6.25;
+          if(canopy(x+rad*cos(a),z+rad*sin(a))<.32)open++;
+        }
+        if(open<(northern?2:4))continue;
+        if(newCentres.some(p=>inside(x,z,p.x,p.z,.5*(p.space+space))))continue;
+        let tooClose=false,nearby=0;
+        for(const p of stands){
+          if(inside(x,z,p.x,p.z,northern?5.0:8.8)){tooClose=true;break;}
+          if(inside(x,z,p.x,p.z,36))nearby++;
+        }
+        if(tooClose||nearby>23)continue;
+        const root=bed(x,z,true);
+        if(!root||root.grade>.57)continue;
+        const az=TAU*R(),drift=northern?.82:1.,n=northern?2:2+Math.floor(R()*3);
+        function put(p,j){
+          stands.push({x:p.x,y:p.y,z:p.z,angle:az+TAU*R(),
+            s:(.94+.28*R())*(j===0?1.:.88+.09*R()),kind:Math.floor(3*R())});
+        }
+        put(root,0);
+        // A little trailing fan of mature and shorter new canes. Leave
+        // open grass between clusters and free approach all round the fan.
+        for(let j=1;j<n;j++){
+          const d=drift*(1.15+j*.56+.60*R()),a=az+(j%2?1:-1)*(.18+.46*R());
+          const bx=x+d*cos(a),bz=z+d*sin(a);
+          if(canopy(bx,bz)>.17||stands.some(p=>inside(bx,bz,p.x,p.z,1.05)))continue;
+          const p=bed(bx,bz,true);
+          if(p&&p.grade<.59)put(p,j);
+        }
+        newCentres.push({x,z,space});
+        found++;
+      }
+    }
   }
 
   function stands(terrain,ctx) {
@@ -767,12 +843,12 @@
       // Gloss belongs to the convex fruitlets, not their paper-like sepals.
       // Both regions use neutral albedo texels in the same tiny atlas.
       shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
-        // The underside carries fine hairs, but their lifted albedo is a
-        // muted olive green rather than an even pale-grey wash in shade.
+        // The underside carries fine hairs, but should sit with the muted
+        // woodland crowns instead of reading as a pale chartreuse wash.
         float leaflet=step(.024,vMapUv.y)*(1.-step(.977,vMapUv.y))
           *step(.028,vMapUv.x)*(1.-step(.973,vMapUv.x));
         if(!gl_FrontFacing && leaflet>.5)
-          diffuseColor.rgb=diffuseColor.rgb*vec3(.92,1.055,1.12)+vec3(.003,.006,.0037);`)
+          diffuseColor.rgb=diffuseColor.rgb*vec3(.96,1.015,1.075)+vec3(.0026,.0032,.0027);`)
         .replace('#include <specularmap_fragment>',`#include <specularmap_fragment>
         float closeSheen = 1.-smoothstep(6.25,36.,dot(vViewPosition,vViewPosition));
         float fruitCuticle=step(.975,vMapUv.x)*(1.-step(.025,vMapUv.y));
@@ -784,7 +860,7 @@
           float skyGlaze=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),2.5);
           reflectedLight.indirectSpecular+=fruitCuticle*closeSheen*skyGlaze
             *vec3(.008,.010,.016)*(.54+.46*clamp(normal.y,0.,1.));
-          reflectedLight.indirectDiffuse+=leaflet*diffuseColor.rgb*(gl_FrontFacing?.027:.076);`);
+          reflectedLight.indirectDiffuse+=leaflet*diffuseColor.rgb*(gl_FrontFacing?.021:.049);`);
       shader.vertexShader='attribute vec2 shrubFlex;\nattribute float berryHarvestMask;\nuniform float uThicketTime;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
         #ifdef USE_INSTANCING
           vec2 shootRoot = instanceMatrix[3].xz;
@@ -818,7 +894,7 @@
     for(const o of list){
       o.rootId='bb:'+o.x.toFixed(4)+':'+o.z.toFixed(4)+':';o.mask=0;
       o.contact={id:o.rootId,x:o.x,z:o.z,yMin:o.y+.13*o.s,yMax:o.y+1.32*o.s,
-        radius:.74*o.s,stiffness:.45,maxBend:.48};
+        radius:.74*o.s,stiffness:.45,maxBend:.66};
       if(harvest.size)for(const p of ripe[o.kind])if(harvest.has(o.rootId+p.slot))o.mask|=1<<p.slot;
     }
     function aim(origin,dir,take){
