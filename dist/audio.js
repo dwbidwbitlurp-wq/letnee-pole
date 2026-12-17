@@ -1,0 +1,1283 @@
+/*
+ * Summer meadow | original procedural field acoustics.
+ *
+ * No requests, samples or timer-driven playlist. Leaves, footsteps, wings and
+ * the motions of stridulating insects are synthesised separately. Everything
+ * lives in this scene's audio context, created only by start() on a gesture.
+ */
+(function (world) {
+  'use strict';
+  const SR = 24000, TAU = Math.PI * 2;
+  const clamp = (x, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, x));
+  const smooth = x => (x = clamp(x), x * x * (3 - 2 * x));
+  const mix = (a, b, t) => a + (b - a) * t;
+  function rng(seed) {
+    function roll() {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return (seed >>> 0) * (1 / 4294967296);
+    }
+    roll.fill=(a,lo,hi)=>{
+      let s=seed;
+      for(let i=lo;i<hi;++i) {
+        s^=s<<13; s^=s>>>17; s^=s<<5;
+        a[i]=(s>>>0)*(1/2147483648)-1;
+      }
+      seed=s;
+    };
+    return roll;
+  }
+  // Incremental DSP. Every yield point is between bounded blocks of
+  // samples, never in the audio thread or tied to how often the game draws.
+  function* blocks(n,render,size=4096,begin=0) {
+    for(let i=begin;i<n;i+=size) {
+      render(i,Math.min(i+size,n));
+      yield;
+    }
+  }
+  function* noise(n, rand) {
+    const a = new Float32Array(n);
+    yield* blocks(n,(lo,hi)=>rand.fill(a,lo,hi),4096);
+    return a;
+  }
+
+  // Mix octave-sized, softly resonant bands into an acoustic material.
+  function* band(dest, input, hz, q, weight) {
+    const w = TAU * hz / SR;
+    const alpha = Math.sin(w) * .5 / q;
+    const a = 1 / (1 + alpha);
+    const b0 = alpha * a, a1 = 2 * Math.cos(w) * a, a2 = (alpha - 1) * a;
+    const memory=new Float64Array(4);
+    yield* blocks(dest.length,(lo,hi)=>{
+      let x1=memory[0],x2=memory[1],y1=memory[2],y2=memory[3];
+      for(let i=lo;i<hi;++i) {
+        const x = input[i], y = b0 * (x - x2) + a1 * y1 + a2 * y2;
+        dest[i] += weight * y;
+        x2 = x1; x1 = x; y2 = y1; y1 = y;
+      }
+      memory[0]=x1; memory[1]=x2; memory[2]=y1; memory[3]=y2;
+    },4096);
+  }
+  function* shaped(n, rand, bands) {
+    const a = new Float32Array(n), src = yield* noise(n, rand);
+    for (const [hz, q, amp] of bands) yield* band(a, src, hz, q, amp);
+    return a;
+  }
+  // Randomly paced changes on multiple scales keep the sound of one patch
+  // of vegetation distinct from the slower pressure wave passing through it.
+  function* vary(a, rand, seconds, depth) {
+    const phase={v:1,v2:1,n:0,j:0};
+    yield* blocks(a.length,(lo,hi)=>{
+      let {v,v2,n,j}=phase;
+      for(let i=lo;i<hi;i++,j++) {
+        if(j===n) {
+          v=v2;
+          v2=1+(rand()*2-1)*depth;
+          n=Math.max(2,(SR*seconds*(.44+1.15*rand()))|0);
+          j=0;
+        }
+        const t=j/n;
+        a[i]*=mix(v,v2,t*t*(3-2*t));
+      }
+      phase.v=v; phase.v2=v2; phase.n=n; phase.j=j;
+    },4096);
+  }
+  // Filter the same resonant material at its acoustic boundaries. Wind heard
+  // across a large valley has lost the fine detail of dry leaves by the ear.
+  function* rolloff(a, hz, highPass = false) {
+    const w=TAU*hz/SR, c=Math.cos(w), alpha=Math.sin(w)*.7071, k=1/(1+alpha);
+    const b0=.5*(1+(highPass ? c : -c))*k, b1=(highPass ? -2 : 2)*b0;
+    const a1=2*c*k, a2=(alpha-1)*k;
+    const memory=new Float64Array(4);
+    yield* blocks(a.length,(lo,hi)=>{
+      let x1=memory[0],x2=memory[1],y1=memory[2],y2=memory[3];
+      for(let i=lo;i<hi;++i) {
+        const x=a[i], y=b0*(x+x2)+b1*x1+a1*y1+a2*y2;
+        a[i]=y; x2=x1; x1=x; y2=y1; y1=y;
+      }
+      memory[0]=x1; memory[1]=x2; memory[2]=y1; memory[3]=y2;
+    },4096);
+  }
+  // Many overlapping contacts add energy, not gain. Softly limiting the
+  // contact envelope avoids a rare overlap causing a rain-like sharp click.
+  function* scatter(a, rand, density, strength, length) {
+    const pressure = new Float32Array(a.length);
+    let start=0;
+    yield* blocks(a.length,(lo,hi)=>{
+      while(start<hi) {
+        start += 1 + (-Math.log(.0001 + .9999 * rand()) * SR / density | 0);
+        const n = 2 + (length * SR * (.25 + rand() * 1.4) | 0);
+        const amp = strength * rand() ** 2, slope = 2 + rand()*7;
+        for (let j = 0; j < n && j + start < a.length; ++j) {
+          const u = j / n;
+          pressure[j + start] += amp * smooth(u * slope) * (1 - u) ** 2;
+        }
+      }
+    },2048);
+    yield* blocks(a.length,(lo,hi)=>{
+      for(let i=lo;i<hi;++i) {
+        a[i]*=1+pressure[i]/(1+pressure[i]*.33);
+      }
+    },4096);
+  }
+  function* buffer(a, loopFade = 0) {
+    const cross = Math.floor(SR * loopFade), n = a.length - cross;
+    const out=a.subarray(0,n);
+    let power=0,peak=1e-9;
+    yield* blocks(n,(lo,hi)=>{
+      let energy=power,highest=peak;
+      for(let i=lo;i<hi;++i) {
+        const w = i < cross ? Math.PI * .5 * i / cross : 0;
+        const v = i < cross ? a[n + i] * Math.cos(w) + a[i] * Math.sin(w) : a[i];
+        out[i] = v;
+        energy+=v*v; highest=Math.max(highest,Math.abs(v));
+      }
+      power=energy; peak=highest;
+    });
+    const gain = loopFade ? Math.min(.95 / peak, .105 / Math.sqrt(power / n + 1e-14)) : .89 / peak;
+    yield* blocks(n,(lo,hi)=>{ for(let i=lo;i<hi;i++) out[i]*=gain; },16384);
+    return out;
+  }
+  const materials = {
+    air:   [[88,.92,2.52],[146,1.21,.978],[240,1.46,.51],[449,1.21,.425],
+            [708,1.44,.125],[1170,1.25,.079],[1840,1.28,.064]],
+    blades:[[780,1.03,.22],[1440,1.39,.23],[2690,1.77,.25],[4320,1.09,.19],[7550,1.55,.17]],
+    crown: [[140,.93,2.28],[256,1.16,.85],[492,1.32,.42],[790,1.48,.21],[1110,1.6,.096]],
+    leaves:[[1550,1.45,.14],[2570,1.5,.18],[3960,2.1,.29],
+            [5300,1.65,.34],[7670,1.72,.35],[9300,1.42,.27]]
+  };
+  // The blunt push of air in the canopy and the soft rattle of the leaf
+  // edges do not share an envelope. Small groups of leaves turn in quick
+  // succession; their near-silent gaps keep a stand of trees from turning
+  // into a uniform curtain of white noise.
+  function* flutter(a,rand,near) {
+    const n=a.length;
+    const tips=yield* shaped(n,rand,materials.leaves);
+    yield* rolloff(tips,1710,true);
+    yield* vary(tips,rand,.27,.54);
+    yield* vary(tips,rand,.071,.41);
+    yield* vary(tips,rand,.009,.22);
+    yield* scatter(tips,rand,near?87:139,.91,.048);
+    const pressure=new Float32Array(n);
+    let i=0;
+    yield* blocks(n,(lo,hi)=>{
+      while(i<hi) {
+        i+=Math.floor(SR*(.038+rand()**1.5*.24));
+        const count=3+Math.floor(rand()*8), weight=.41+rand()*.78;
+        for(let j=0;j<count;++j) {
+          const first=i+Math.floor(SR*rand()**1.34*.095);
+          const length=Math.floor(SR*(.016+rand()*.034));
+          const amp=weight*(.4+rand()*.8);
+          for(let k=0;k<length && first+k<n;++k) {
+            const u=k/length;
+            pressure[first+k]+=amp*smooth(4.4*u)*(1-u)**2;
+          }
+        }
+      }
+    });
+    let body=0,edge=0;
+    yield* blocks(n,(lo,hi)=>{
+      let b=body,e=edge;
+      for(let i=lo;i<hi;++i) {
+        tips[i]*=1+pressure[i]/(1+pressure[i]*.72);
+        b+=a[i]*a[i]; e+=tips[i]*tips[i];
+      }
+      body=b; edge=e;
+    });
+    const scale=(near?1.03:.28)*Math.sqrt(body/(edge+1e-14));
+    yield* blocks(n,(lo,hi)=>{ for(let i=lo;i<hi;i++) a[i]+=scale*tips[i]; },16384);
+  }
+  function* breeze(rand, kind, seconds) {
+    const a = yield* shaped(Math.ceil((seconds + .23) * SR), rand, materials[kind]);
+    const air=kind==='air', meadow=kind==='blades';
+    yield* vary(a, rand, air?1.13:.69, air ? .14:.29);
+    yield* vary(a, rand, air ? .36:.144, air ? .036:.14);
+    if (!air) {
+      yield* vary(a, rand, .037, .103);
+      yield* scatter(a,rand,meadow?29:45,.58,.069);
+    }
+    yield* rolloff(a,air?59:meadow?505:95,true);
+    yield* rolloff(a,air?1580:meadow?8540:1320);
+    if(kind==='crown') yield* flutter(a,rand,false);
+    return yield* buffer(a, .23);
+  }
+
+  // The foot first parts the plants, compresses soft earth, then rolls
+  // forward and releases the bent stems. Leaf litter contributes brighter,
+  // shorter fractures. There is deliberately no hard-surface boot clack.
+  const heelTime=rand=>.06+.035*rand();
+  function* step(rand, leaves) {
+    const n=Math.floor(SR*.516), a=new Float32Array(n);
+    const heelAt=heelTime(rand), toeAt=heelAt+.06+.028*rand();
+    const pad=yield* shaped(n,rand,[[70+rand()*27,1.42,2.4],[157+rand()*35,1.32,1.14],[391,1.75,.39]]);
+    const soft=yield* shaped(n,rand,[[910,1.16,.19],[1750,1.16,.18],[3550,1.5,.23],
+      [5180,1.44,.32],[7780,1.9,.37],[9190,1.42,.19]]);
+    yield* rolloff(pad,322); yield* rolloff(pad,54,true);
+    yield* rolloff(soft,550,true);
+    const tilt=.75+rand()*.41, approach=.128+rand()*.14, lift=.15+rand()*.117;
+    yield* vary(soft,rand,.009,leaves ? .74 : .38);
+    yield* vary(soft,rand,.038,.34);
+    yield* scatter(soft,rand,leaves?135:68,leaves?3.14:1.75,.015);
+    const rise=heelAt+.008*rand(), finish=toeAt+.202+rand()*.102;
+    yield* blocks(n,(lo,hi)=>{
+      for(let i=lo;i<hi;++i) {
+        const t=i/SR, heel=Math.max(0,t-heelAt), toe=Math.max(0,t-toeAt);
+        const touch=smooth(heel/.014)*Math.exp(-heel*37);
+        const press=smooth(toe/.019)*Math.exp(-toe*23);
+        const spread=smooth(t/rise)*smooth((toeAt+.062-t)/.15);
+        const release=smooth((t-toeAt+.011)/.062)*smooth((finish-t)/(finish-toeAt-.052));
+        const slide=approach*spread+lift*release;
+        a[i]=pad[i]*(touch+.31*press)+soft[i]*slide*tilt*(leaves?1.32:1);
+      }
+    },2048);
+    if(leaves) {
+      const chips=yield* shaped(n,rand,[[2150,3,.43],[4530,4,.78],[8100,1.5,.49]]);
+      for(let j=0,count=9+Math.floor(8*rand()); j<count; ++j) {
+        const first=Math.floor((heelAt-.017+rand()**1.5*.24)*SR);
+        const length=Math.floor((.008+rand()*.031)*SR), force=.06+rand()*.26;
+        for(let i=0;i<length;++i) {
+
+          const u=i/length;
+          a[first+i]+=chips[first+i]*force*smooth(11*u)*(1-u)**3;
+        }
+      }
+    }
+    yield* blocks(n,(lo,hi)=>{ for(let i=lo;i<hi;i++) a[i]*=smooth(i/190)*smooth((n-i)/540); });
+    return yield* buffer(a);
+  }
+
+  // Distinct temporal envelopes for small Orthoptera. A short rasp has an
+  // upstroke, several high-energy teeth and a rest. The longer song is a
+  // crescendo of overlapping strokes: audible texture, not a pure tone.
+  function* stridulation(rand, kind) {
+    const phrase = kind === 0, tremolo = kind === 1;
+    const count = phrase ? 9 + Math.floor(5*rand()) : tremolo ? 1 : 3 + Math.floor(4*rand());
+    const beat = phrase ? .129 + .038*rand() : tremolo ? 2.25 + .35*rand() : .164 + .094*rand();
+    const length = count * beat + (kind===2 ? .64 : .04);
+    const n = Math.ceil(SR * length), a = new Float32Array(n);
+    const f = (phrase ? 6870 : tremolo ? 5300 : 7540) * (.948 + .093 * rand());
+    const c = yield* shaped(n,rand,[[f,phrase?5:tremolo?16:6,1],[f*.8,6,.37],[8600,3,.29]]);
+    yield* rolloff(c,4750,true);
+    yield* vary(c,rand,.0031,.34);
+    yield* vary(c,rand,.033,.23);
+    let at = .016;
+    for (let j = 0; j < count + (kind===2 ? 1 : 0); ++j) {
+      const buzz = j === count;
+      const duration = buzz ? .446 : beat * (tremolo ? .964 : phrase ? .62 + .18*rand() : .25+.16*rand());
+      const level = buzz ? .73 : (.75+rand()*.25) * (.49 + .51*Math.sin((j+.34)*Math.PI/count));
+      const freq = buzz ? 72 : tremolo ? 36 : 124 + 48*rand();
+      let phase = rand();
+      const begin = Math.floor(at * SR), end = Math.min(n,Math.floor((at + duration)*SR));
+      yield* blocks(end,(lo,hi)=>{
+        for(let i=lo;i<hi;++i) {
+          const u=(i-begin)/(end-begin);
+          phase += freq * (1.133 - .228*u + .15*(rand()-.5)) / SR;
+          const stroke=.5-.5*Math.cos(TAU*phase);
+          const env=tremolo ? smooth(u*2.15)*smooth((1-u)*7) : smooth(u*5)*smooth((1-u)*3.1);
+          const mod=tremolo ? .37+.63*stroke*(.46+.54*Math.sin(phase*5*TAU)**2) : .084+.916*stroke*stroke;
+          a[i]=level*env*mod*c[i];
+        }
+      },2048,begin);
+      at += beat*(.961 + rand()*.07);
+    }
+    return yield* buffer(a);
+  }
+
+  // Brush of the upper leaf layer, or of seed heads at the listener’s knees.
+  // Localised clusters are heard over the broader, diffuse mass of a canopy.
+  function* rustle(rand, leaves) {
+    const n=Math.floor(SR*(leaves ? .85+rand()*.64 : .54+rand()*.52));
+    const a=yield* shaped(n,rand,leaves ? [[765,1,.36],[1950,1.3,.28],[3440,1.7,.26],[5000,1.3,.16]]
+                               : [[1430,1.3,.14],[3090,1,.25],[5140,1.53,.39],[7440,2,.26]]);
+    yield* rolloff(a,leaves?620:1090,true);
+    yield* vary(a,rand,.017,.24);
+    yield* vary(a,rand,.064,.38);
+    yield* scatter(a,rand,leaves?94:51,.91,.057);
+    if(leaves) yield* flutter(a,rand,true);
+    const offset=.3+rand()*.32, width=.42+rand()*.29;
+    yield* blocks(n,(lo,hi)=>{
+      for(let i=lo;i<hi;++i) {
+        const u=i/n;
+        const pulse=smooth((u-offset+width)/width) * smooth((1-u)/(1-offset));
+        a[i]*=smooth(u/.24)*smooth((1-u)/.15)*(.22+.78*pulse);
+      }
+    });
+    return yield* buffer(a);
+  }
+
+  // On a dragonfly the fore- and hind-wings move slightly out of phase;
+  // the two light passes of air per wingbeat are mostly broadband. The
+  // pollinator has more of a tonal buzz, with pitch that bends in flight.
+  function* flyby(rand, flutter, loop = false) {
+    const n = Math.floor(SR * (flutter ? 1.36 : 1.69)), a = new Float32Array(n);
+    const wing = yield* shaped(n,rand,[[365,1.36,.63],[810,.99,.67],[1530,1.24,.39],[3480,1.16,.33]]);
+    const fundamental = flutter ? 31 : 161 + 34 * rand();
+    let phase = 0;
+    yield* blocks(n,(lo,hi)=>{
+      for(let i=lo;i<hi;++i) {
+        const u=i/n, t=i/SR;
+        phase+=TAU*fundamental/SR * (1.026-u*.052+.034*Math.sin(16*t)+.014*Math.sin(42*t));
+        const beat = Math.sin(phase), pair = Math.sin(phase+2.56+.2*Math.sin(7*t));
+        const motor = flutter ? .018*Math.sin(2*phase) : .132*(beat+.69*Math.sin(2*phase+.3)+.29*Math.sin(3*phase));
+        const texture = wing[i] * (.034 + (flutter ? .71 : .26)*((1+beat)*.5)**5 + (flutter ? .38*((1+pair)*.5)**5 : .05));
+        const env=loop ? 1 : smooth(u/.39) * smooth((1-u)/.56);
+        a[i] = (texture + motor) * env;
+      }
+    },1024);
+    yield* vary(a,rand,.052,.39);
+    yield* vary(a,rand,.192,.28);
+    return yield* buffer(a,loop ? .12 : 0);
+  }
+  // Restrained, distant woodland call. Syllables bend and branch in pitch;
+  // a diffuse, quiet tail follows each note rather than a digital beep.
+  function* woodland(rand) {
+    const n = Math.floor(SR * 2.4), a = new Float32Array(n);
+    const breath = yield* shaped(n,rand,[[2130,1.65,.39],[3720,1.6,.41]]);
+    const base=1560+rand()*486;
+    let at=.021;
+    const count=3+Math.floor(rand()*3);
+    for(let j=0; j<count; ++j) {
+      const ornament = j>0 && rand()<.39;
+      const group = ornament ? 3+Math.floor(rand()*3) : 1;
+      const dur = ornament ? .044+rand()*.026 : .108+rand()*.17;
+      const amp=(.54+rand()*.41)*(ornament ? .62:1);
+      const f0=base*(.92+rand()*.41), f1=base*(.9+rand()*.48);
+      const arc=base*(rand()*.75-.23), trill=rand()>.72;
+      for(let piece=0;piece<group;++piece){
+        const len = dur*(.94+.14*rand()), start = Math.floor(at*SR), end=Math.min(n,Math.floor((at+len)*SR));
+        let phase=rand()*TAU;
+        yield* blocks(end,(lo,hi)=>{
+          for(let i=lo;i<hi;++i) {
+            const u=(i-start)/(end-start);
+            const vibrato=(trill?151:43)*Math.sin(17*u+.1)*smooth(u*2);
+            const f=mix(f0,f1,smooth(u*1.16))+arc*Math.sin(Math.PI*u)+vibrato+37*piece;
+            phase+=TAU*f/SR;
+            const env=smooth(u/.15)*smooth((1-u)/.49)*amp;
+            a[i]+=env*(Math.sin(phase)+(.137-.085*u)*Math.sin(2*phase)+.066*breath[i]);
+          }
+        },2048,start);
+        at+=len+.009+.015*rand();
+      }
+      at+=.031+rand()**1.5*.23;
+    }
+    yield* rolloff(a,3920);
+    // Faint arrivals from distant foliage soften the exposed upper notes.
+    for(let i=n-1;i>0;--i) {
+      if(!(i&8191)) yield;
+      if(i>887) a[i]+=.14*a[i-887];
+      if(i>1537) a[i]+=.07*a[i-1537];
+      if(i>2801) a[i]+=.043*a[i-2801];
+    }
+    return yield* buffer(a);
+  }
+  // Diffuse, far-off insects. Each resonator is excited by its own small
+  // colony. Phrases have different play lengths and rates of stridulation;
+  // the sparser ticks above ~8 kHz give hot grass its particular shimmer.
+  function* haze(rand,seconds) {
+    const n=Math.ceil((seconds+.23)*SR), a=new Float32Array(n);
+    const c=new Float32Array(n);
+    for(const [hz,q,amp,beats] of [[4490,12,.54,14.85],[6190,9,.32,15.49],
+        [7590,8,.48,16.26],[8810,12,1.31,16.79],[9640,8,.97,17.14],[10450,8,.60,17.45]]) {
+      const rate=beats*(.993+.013*rand());
+      let energy=.38+.39*rand(), drift=1, goal=rand(), remaining=6;
+      const pulse=hz<5200 ? .89 : hz<9000 ? .46 : .52;
+      let i=0;
+      yield* blocks(n,(lo,hi)=>{
+        while(i<hi) {
+          if (--remaining < 0) { goal=rand(); remaining=8+Math.floor(rand()*21); }
+          energy += (goal-energy)*.18;
+          drift += .15*(.97+.052*rand()-drift);
+          const length=Math.floor(SR/rate*drift*(.989+.022*rand()));
+          const density=(.1+.133*rand())*length;
+          const accent=(.7+.51*rand())*(.14+energy*energy);
+          for(let j=0;j<length&&i<n;j++,i++){
+            const u=j/density;
+            const tick=u<1 ? smooth(u*6)*(1-u)*(1-u) : 0;
+            const tail=u>=.33 && u<1.6 ? .24*smooth((u-.33)*4)*(1.6-u)**2 : 0;
+            c[i]=(rand()*2-1)*(.078+.043*energy+pulse*accent*(tick+tail));
+          }
+        }
+      });
+      yield* band(a,c,hz*(.984+.031*rand()),q,amp);
+    }
+    yield* vary(a,rand,.88,.31); yield* rolloff(a,4260,true);
+    return yield* buffer(a,.23);
+  }
+
+  // Independent random streams keep a wing pass, a camera turn or a
+  // newly generated sample from rescheduling all the other inhabitants.
+  function derive(seed,name,variant=0) {
+    let v=seed ^ Math.imul(variant+1,0x9e3779b9);
+    for(let i=0;i<name.length;++i) v=Math.imul(v^name.charCodeAt(i),0x01000193);
+    v=Math.imul(v^(v>>>16),0x7feb352d);
+    v=Math.imul(v^(v>>>15),0x846ca68b);
+    return (v^(v>>>16))||43;
+  }
+  function* generate(seed,type,i) {
+    const rand=rng(derive(seed,type,i));
+    switch(type) {
+      case 'air': return yield* breeze(rand,type,6.29);
+      case 'blades': return yield* breeze(rand,type,5.419);
+      case 'crown': return yield* breeze(rand,type,6.951);
+      case 'haze': return yield* haze(rand,9.289);
+      case 'grassStep': return yield* step(rand,false);
+      case 'litter': return yield* step(rand,true);
+      case 'chirp': return yield* stridulation(rand,0);
+      case 'tremolo': return yield* stridulation(rand,1);
+      case 'scrape': return yield* stridulation(rand,2);
+      case 'brush': return yield* rustle(rand,false);
+      case 'leaf': return yield* rustle(rand,true);
+      case 'dragonfly': return yield* flyby(rand,true,true);
+      case 'flutter': return yield* flyby(rand,true);
+      case 'bee': return yield* flyby(rand,false);
+      case 'bird': return yield* woodland(rand);
+    }
+  }
+
+  function build(ctx) {
+    const seed=(Math.random()*4294967295|0)||72671;
+    function stream(name) {
+      const roll=rng(derive(seed,name));
+      roll.range=(lo,hi)=>mix(lo,hi,roll());
+      return roll;
+    }
+    const insects=stream('insects'), wings=stream('wings'), birds=stream('birds');
+    const rustles=stream('rustles'), gait=stream('gait'), drift=stream('drift');
+    let ac, master, sceneBus, volume = 1, muted = false, paused = false, disposed = false;
+    let suspendTimer = 0, lastClock, awake = false, hasStarted = false, documentHidden = false;
+    let nextBed = 0, nextZone = 0, nextChirp, nextWing, nextBird, nextBrush, nextSong, dragon;
+    let canopy=0, woods=0, leafX=0, leafZ=0, lastMix=-Infinity;
+    const zone={canopy:0,woods:0,x:0,z:0};
+    const defaultCamera={position:{x:0,y:1.62,z:25}};
+    let lastPhase=NaN, lastContact=0, stepPhase=0, nextStep=.5, leftFoot=1, lastVariation=0, lastStep=-100;
+    let prevX = NaN, prevZ = NaN, positionX = 0, positionZ = 0;
+    let rightX = 1, rightZ = 0, cosPitch = 1, sinPitch = 0, positionY = 1.62, measuredSpeed = 0;
+    const cell=28;
+    let trees, cells, treeCount=0, lastZoneX=NaN, lastZoneZ=NaN;
+    const voices = new Set(), beds = [], samples = Object.create(null);
+    const look = ctx.THREE && ctx.THREE.Vector3 ? new ctx.THREE.Vector3() : null;
+    const visible = () => hasStarted && !disposed && !paused && !muted && volume>0 && !documentHidden;
+    function gain(volume, destination) {
+      const node = ac.createGain(); node.gain.value = volume; node.connect(destination); return node;
+    }
+    // Keep broad, diffuse beds out of the positional path. Close events
+    // have a direction and elevation in *listener* space. On smaller devices
+    // or when head-related processing is unavailable, use equal-power pan.
+    const spatialDetail = ctx.quality !== 'low' && !ctx.mobile;
+    let eventBus, reflection, headRelated=spatialDetail;
+    function position(node, pan, destination=sceneBus) {
+      if (!ac.createStereoPanner) { node.connect(destination); return null; }
+      const p=ac.createStereoPanner();
+      p.pan.value=clamp(pan,-1,1); node.connect(p); p.connect(destination);
+      return p;
+    }
+    // Small, reusable ear pairs for local sources. Approximate the extra
+    // path round the head, shadowing of the far ear and a moving pinna
+    // notch. No impulse-response download or first-use HRTF table load.
+    const directions=new Map();
+    function makeDirection() {
+      if(!headRelated || !ac.createDelay || !ac.createChannelMerger ||
+          !ac.createBiquadFilter || directions.size>=5) return null;
+      try {
+        const input=ac.createBiquadFilter(), merger=ac.createChannelMerger(2);
+        input.type='peaking'; input.frequency.value=6700; input.Q.value=1.55;
+        const ears=[];
+        for(let i=0;i<2;++i) {
+          const low=ac.createBiquadFilter(), high=ac.createBiquadFilter();
+          low.type=high.type='highshelf';
+          low.frequency.value=445; high.frequency.value=3130;
+          const delay=ac.createDelay(.004), level=ac.createGain();
+          input.connect(low); low.connect(high); high.connect(delay);
+          delay.connect(level); level.connect(merger,0,i);
+          ears.push({low,high,delay,level,side:i?1:-1});
+        }
+        merger.connect(eventBus);
+        const pair={input,ears,merger};
+        directions.set(pair,0);
+        return pair;
+      } catch (_) { headRelated=false; return null; }
+    }
+    function directional(node) {
+      let pan;
+      const now=ac.currentTime;
+      for(const [p,available] of directions) {
+        if(available<=now) { pan=p; break; }
+      }
+      if(!pan) pan=makeDirection();
+      if(!pan) return position(node,0,eventBus);
+      directions.set(pan,Infinity);
+      node.connect(pan.input);
+      return pan;
+    }
+    function releaseDirection(pan) {
+      if(!pan) return;
+      if(directions.has(pan)) directions.set(pan,ac.currentTime+.018);
+      else pan.disconnect();
+    }
+    function move(param,value,now,first) {
+      if(first) param.setValueAtTime(value,now);
+      else param.setTargetAtTime(value,now,.034);
+    }
+    function steer(p,dx,dy,dz,distance,now,first) {
+      if(!p) return;
+      const inverse=1/Math.max(.15,distance);
+      const side=clamp((dx*rightX+dz*rightZ)*inverse,-1,1);
+      if(p.pan) { move(p.pan,.847*side,now,first); return; }
+      const front=(dx*rightZ-dz*rightX)*inverse, up=dy*inverse;
+      const y=clamp(up*cosPitch-front*sinPitch,-1,1);
+      const rear=clamp(-front*cosPitch-up*sinPitch);
+      if(!first && Math.abs(p.lastSide-side)<.001 && Math.abs(p.lastY-y)<.001 &&
+          Math.abs(p.lastRear-rear)<.001) return;
+      p.lastSide=side; p.lastY=y; p.lastRear=rear;
+      const above=Math.max(0,y), below=Math.max(0,-y);
+      const lag=(Math.asin(Math.abs(side))+Math.abs(side))*.0875/343;
+      move(p.input.frequency,6700+2100*y-1170*rear,now,first);
+      move(p.input.gain,-1-3.7*above-3.2*rear,now,first);
+      for(const ear of p.ears) {
+        const direction=ear.side*side;
+        const near=Math.max(0,direction), far=Math.max(0,-direction);
+        const low=-3.52+1.23*near-.69*far-.87*above-1.42*rear;
+        const mid=-2.9+3.92*near**.85-1.43*far-5.8*far*(1-far)-.38*rear+1.3*y*y+.92*below;
+        const top=.84-.78*near-14.8*far**1.68-1.2*rear-2.2*above+1.6*below;
+        move(ear.level.gain,10**(.05*low),now,first);
+        move(ear.low.gain,mid,now,first);
+        move(ear.high.gain,top,now,first);
+        move(ear.delay.delayTime,far>0 ? lag : 0,now,first);
+      }
+    }
+    function earlyReflections() {
+      eventBus=gain(1,sceneBus);
+      if (!spatialDetail || !ac.createConvolver || !ac.createBiquadFilter) return;
+      // Sparse delayed reflections, absorbed by foliage. No drawn-out hall
+      // reverb: one weak ground return and a short, canopy-dependent tail.
+      try {
+        const room=ac.createConvolver(), scatter=ac.createBiquadFilter();
+        const sr=ac.sampleRate, ir=ac.createBuffer(2,Math.floor(sr*.181),sr);
+        const dice=rng(31709217);
+        for(let ch=0;ch<2;ch++) {
+          const data=ir.getChannelData(ch);
+          let e=0;
+          for(let i=0;i<148;i++) {
+            const sec=.012+.168*dice();
+            const j=Math.floor(sec*sr);
+            const level=(dice()*2-1)*Math.exp(-sec*17);
+            data[j]+=level; e+=level*level;
+          }
+          for(let i=0;i<data.length;i++) data[i]/=Math.sqrt(e);
+          data[Math.floor((.0055+ch*.00063)*sr)]=-.29;
+        }
+        room.normalize=false; room.buffer=ir;
+        scatter.type='lowpass'; scatter.frequency.value=4210; scatter.Q.value=-2;
+        reflection=gain(.036,sceneBus);
+        eventBus.connect(scatter); scatter.connect(room); room.connect(reflection);
+      } catch (_) { reflection=null; }
+    }
+    function makeBed(type,balance,b) {
+      const span=type==='haze' ? .009 : type==='air' ? .043 : .031;
+      if(!spatialDetail) {
+        if(type==='air') balance=.72;
+        if(type==='crown') balance=.81;
+      }
+      for (const side of [-1,1]) {
+        const source = ac.createBufferSource(), level = ac.createGain();
+        level.gain.value = 0;
+        const p = position(level, side * balance);
+        const rate=side===1 ? 1.014 : .977;
+        const shade=type==='air' && spatialDetail && ac.createBiquadFilter ? ac.createBiquadFilter() : null;
+        source.buffer=b; source.loop=true; source.playbackRate.value=rate;
+        if(shade) {
+          shade.type='lowpass'; shade.frequency.value=2700; shade.Q.value=-3;
+          source.connect(shade); shade.connect(level);
+        } else source.connect(level);
+        source.start(ac.currentTime,b.duration*(side>0 ? .43 : .09));
+        // Long wavelengths reach both ears almost in phase. As frequency
+        // rises, head shadow and path delay decorrelate the outer channels.
+        if (p && spatialDetail && (type==='air'||type==='crown') && ac.createBiquadFilter) {
+          const cross=ac.createBiquadFilter(), other=ac.createStereoPanner();
+          cross.type='lowpass'; cross.frequency.value=type==='air' ? 286 : 344;
+          cross.Q.value=-3.2;
+          other.pan.value=-side;
+          level.connect(cross);
+          cross.connect(gain(type==='air' ? .42 : .58,other));
+          other.connect(sceneBus);
+        }
+        beds.push({type,source,level,p,side,balance,span,rate,shade,bend:0});
+      }
+    }
+    function prepare() {
+      master = gain(0, ac.destination);
+      sceneBus = gain(volume, master);
+      earlyReflections();
+      cancelWork();
+      for(const type of Object.keys(balances)) {
+        const b=materialize(type+0);
+        if(b) makeBed(type,balances[type],b);
+      }
+      for(const key of Object.keys(raw)) materialize(key);
+      const now = ac.currentTime;
+      nextChirp = now + insects.range(1.5, 3.2);
+      nextWing = now + wings.range(8, 23);
+      nextBird = now + birds.range(5, 14);
+      nextBrush=now+rustles.range(.94,2.47); nextSong=now+insects.range(3.4,6.6);
+    }
+    function stopVoice(v) {
+      if (!voices.delete(v)) return;
+      v.src.onended = null;
+      v.src.disconnect(); v.level.disconnect();
+      if(v.air) v.air.disconnect();
+      releaseDirection(v.pan);
+    }
+    // Nearby crests can screen a distant insect or bird. Sample the hill,
+    // not the renderer, so this also works with a panorama and no WebGL.
+    function propagation(v,dx,dy,dz,distance,now,first) {
+      let cover=0;
+      if(distance>9 && ctx.terrain && ctx.terrain.height) {
+        for(let i=1;i<=3;i++) {
+          const u=i*.25;
+          const ground=ctx.terrain.height(positionX+dx*u,positionZ+dz*u);
+          if(Number.isFinite(ground)) cover=Math.max(cover,smooth((ground-positionY-dy*u+.17)/1.8));
+        }
+      }
+      if(v.air) {
+        const gain=-Math.min(15, .076*distance + 8.7*cover);
+        if(first) v.air.gain.value=gain;
+        else v.air.gain.setTargetAtTime(gain,now,.14);
+      }
+      v.pass=1-.58*cover;
+      v.nextRay=now+.22;
+    }
+    function locate(v, now, first) {
+      const u=clamp((now-v.start)/v.length);
+      const dx=v.x+(u-.5)*v.flyX-positionX;
+      const dz=v.z+(u-.5)*v.flyZ-positionZ;
+      const dy=v.y-positionY;
+      const distance=Math.hypot(dx,dy,dz);
+      const shy=v.shy ? smooth((distance-1.11)/1.12) : 1;
+      if(first || now>=v.nextRay) propagation(v,dx,dy,dz,distance,now,first);
+      const amp=v.vol*shy*v.pass/(1+(distance/v.reach)**2);
+      if(first) {
+        v.level.gain.value=amp;
+        v.lastAmp=amp; v.lastRate=v.rate;
+      } else {
+        if(Math.abs(amp-v.lastAmp)>.000012) {
+          v.level.gain.setTargetAtTime(amp,now,.046);
+          v.lastAmp=amp;
+        }
+        const radial=now>v.lastTime && now<v.lastTime+.34 ?
+          (distance-v.lastDistance)/(now-v.lastTime) : 0;
+        const pitch=v.rate*343/(343+clamp(radial,-11,11));
+        if(Math.abs(pitch-v.lastRate)>.000001) {
+          v.src.playbackRate.setTargetAtTime(pitch,now,.072);
+          v.lastRate=pitch;
+        }
+      }
+      steer(v.pan,dx,dy,dz,distance,now,first);
+      v.lastTime=now; v.lastDistance=distance;
+    }
+    function play(sample, rate, vol, spatial) {
+      if(!sample || voices.size>=12) return;
+      const src=ac.createBufferSource(), level=ac.createGain();
+      const pan=spatial.local ? position(level,spatial.panFixed,eventBus) : directional(level);
+      src.buffer=sample;
+      src.playbackRate.value=rate;
+      const air=!spatial.local && spatialDetail && ac.createBiquadFilter && spatial.reach>5 ?
+        ac.createBiquadFilter() : null;
+      if(air) {
+        air.type='highshelf'; air.frequency.value=4270;
+        src.connect(air); air.connect(level);
+      } else src.connect(level);
+      const now=ac.currentTime, start=now+(spatial.delay||.006);
+      const v=Object.assign({src,level,pan,air,rate,vol,start,length:sample.duration/rate,flyX:0,flyZ:0,height:-.93},spatial);
+      if(v.local) level.gain.value=vol;
+      else {
+        const ground = ctx.terrain && ctx.terrain.height ? ctx.terrain.height(v.x,v.z) : NaN;
+        v.y=(Number.isFinite(ground) ? ground+1.62 : positionY)+v.height;
+        locate(v,now,true);
+      }
+      voices.add(v);
+      src.onended=()=>stopVoice(v);
+      src.start(start);
+    }
+    // Synthesis is separate from the audio graph. There is deliberately no
+    // audio context, fetch, worker script or audible activity before start().
+    // Prepare a step for immediate movement and the main wind layers,
+    // then one of each event before baking extra variations in idle time.
+    const balances={air:.956,blades:.979,crown:.93,haze:.988};
+    const variants={grassStep:6,air:1,blades:1,haze:1,brush:4,crown:1,litter:6,
+      leaf:4,chirp:4,scrape:4,tremolo:3,dragonfly:1,bee:2,bird:4,flutter:2};
+    const raw=Object.create(null), tasks=[];
+    const clock=typeof performance!=='undefined' ? ()=>performance.now() : ()=>Date.now();
+    const idle=world.requestIdleCallback && world.cancelIdleCallback;
+    let pending=0, inIdle=false;
+    function plan() {
+      tasks.length=0;
+      for(let i=0;i<6;i++) for(const type of Object.keys(variants)) {
+        if(i<variants[type] && !(type==='flutter' && ctx.dragonfly)) tasks.push({type,i,key:type+i});
+      }
+    }
+    function cancelWork() {
+      if(!pending) return;
+      if(inIdle) world.cancelIdleCallback(pending);
+      else clearTimeout(pending);
+      pending=0;
+    }
+    function enqueue() {
+      if(!tasks.length || disposed || documentHidden || muted || !volume || pending) return;
+      const urgent=hasStarted && tasks[0].i===0;
+      if(!hasStarted && (!idle || tasks[0].i!==0)) return;
+      inIdle=!!idle && !urgent;
+      pending=inIdle ? world.requestIdleCallback(work,{timeout:hasStarted?95:500}) : setTimeout(work,0);
+    }
+    function materialize(key) {
+      if(samples[key]) return samples[key];
+      const data=raw[key];
+      if(!data || !ac) return null;
+      const b=ac.createBuffer(1,data.length,SR);
+      b.getChannelData(0).set(data);
+      delete raw[key];
+      return samples[key]=b;
+    }
+    function finish(task,data) {
+      raw[task.key]=data;
+      if(!hasStarted) return;
+      const b=materialize(task.key);
+      if(b && balances[task.type]) {
+        makeBed(task.type,balances[task.type],b);
+        if(awake) updateBeds(ac.currentTime,Number.isFinite(lastClock)?lastClock:ac.currentTime,measuredSpeed);
+      }
+    }
+    function work(deadline) {
+      pending=0;
+      if(disposed || documentHidden || muted || !volume) return;
+      let budget=hasStarted && !samples.air0 ? 2.1 : 1.25;
+      if(deadline && !deadline.didTimeout) budget=Math.min(budget,deadline.timeRemaining());
+      const until=clock()+budget;
+      do {
+        const task=tasks[0];
+        if(!task.iterator) task.iterator=generate(seed,task.type,task.i);
+        const block=task.iterator.next();
+        if(block.done) {
+          tasks.shift();
+          try { finish(task,block.value); } catch (_) { teardown(); return; }
+        }
+      } while(tasks.length && clock()<until);
+      enqueue();
+    }
+    function sample(type,i=0) {
+      const key=type+i;
+      if(samples[key]) return samples[key];
+      // Never let an optional variation delay the basic soundscape.
+      // On an immediate sprint, use a ready step instead of stopping a frame.
+      const first=type+0;
+      if(!samples[first] || (tasks.length && tasks[0].i>0)) {
+        const wanted=samples[first] ? key : first;
+        const j=tasks.findIndex(t=>t.key===wanted);
+        if(j>0) tasks.unshift(tasks.splice(j,1)[0]);
+      }
+      return samples[first] || null;
+    }
+    const nearby=[],weights=[];
+    let nearCount=0,crownWeight=0,refreshZone=0;
+    function proximity(x,z) {
+      // Only a small neighbourhood of crowns is relevant to a listener.
+      // Keep time spent here independent of the total forest population.
+      const current = world.MeadowTreePositions;
+      const jumped=Math.hypot(x-lastZoneX,z-lastZoneZ)>24;
+      lastZoneX=x; lastZoneZ=z;
+      if(!current) { trees=cells=null; treeCount=nearby.length=weights.length=0; }
+      else if(current!==trees || current.length!==treeCount || (jumped && current.length<512)) {
+        trees = current; treeCount=current.length; cells = new Map();
+        nearby.length=weights.length=0;
+        for(let n=0;n<current.length;n++) {
+          const tree=current[n];
+          if(!tree || !Number.isFinite(tree.x) || !Number.isFinite(tree.z)) continue;
+          const key=Math.floor(tree.x/cell)*65536 + Math.floor(tree.z/cell);
+          const bucket=cells.get(key);
+          if(bucket) bucket.push(tree);
+          else cells.set(key,[tree]);
+        }
+      }
+      const i = Math.floor(x/cell), j = Math.floor(z/cell);
+      let nearest = 0, combined = 0;
+      zone.x=zone.z=crownWeight=0;
+      nearCount=0;
+      if (cells) {
+        for (let a = i-1; a<=i+1; a++) for (let b = j-1; b<=j+1; b++) {
+          const group = cells.get(a*65536 + b);
+          if (!group) continue;
+          for (const tree of group) {
+            const dx = tree.x-x, dz = tree.z-z;
+            const distance = Math.sqrt(dx*dx+dz*dz);
+            const strength = smooth(1 - Math.max(0,distance - (tree.r || 4)*.68) / 23);
+            if (!strength) continue;
+            nearest = Math.max(nearest,strength);
+            combined += strength;
+            zone.x += strength * dx; zone.z += strength * dz;
+            const weight = strength / (1 + (distance / 6.6)**2);
+            crownWeight += weight;
+            nearby[nearCount]=tree; weights[nearCount++]=crownWeight;
+          }
+        }
+      }
+      // A hard classification edge should never be audible. Cover a
+      // small listening area, then interpolate while the player walks.
+      let inWoods=0;
+      if(ctx.terrain && ctx.terrain.isForest) {
+        const cover=(dx,dz)=>clamp(+ctx.terrain.isForest(x+dx,z+dz)||0);
+        inWoods=.2*cover(0,0)+.13*(cover(3,0)+cover(-3,0)+cover(0,3)+cover(0,-3))+
+          .07*(cover(5,5)+cover(-5,5)+cover(5,-5)+cover(-5,-5));
+      }
+      const shade=typeof ctx.treeShade==='function' ? clamp(+ctx.treeShade(x,z)||0) : 0;
+      zone.woods = Math.max(inWoods,.83*smooth(combined*.25));
+      zone.canopy = clamp(Math.max(.68*inWoods,.57*shade,.87*nearest+.13*zone.woods));
+      if(combined>0) { zone.x/=combined; zone.z/=combined; }
+      if(reflection) reflection.gain.setTargetAtTime(.035+.167*zone.canopy,ac.currentTime,.35);
+    }
+    function advanceZone(now) {
+      const rate=1-Math.exp(-(now-lastMix)*3.1);
+      lastMix=now;
+      canopy=mix(canopy,zone.canopy,rate);
+      woods=mix(woods,zone.woods,rate);
+      leafX=mix(leafX,zone.x,rate);
+      leafZ=mix(leafZ,zone.z,rate);
+    }
+
+    // Choose a point on a nearby crown, not in the gap between two trees.
+    function branch() {
+      const pick=rustles()*crownWeight;
+      for(let i=0;i<nearCount;i++) {
+        if(weights[i]<pick) continue;
+        const tree=nearby[i];
+        const r=(tree.r || 4.1)*rustles.range(.16,.88);
+        const angle=rustles()*TAU;
+        return {x:tree.x+r*Math.cos(angle),z:tree.z+r*Math.sin(angle),
+          height:(tree.h||9.4)*rustles.range(.42,.73)-1.62,
+          size:smooth(((tree.r||4.1)-2)/5)};
+      }
+      return null;
+    }
+
+    function perch() {
+      const i=Math.floor(positionX/cell), j=Math.floor(positionZ/cell);
+      let best,weight=0;
+      if(cells) {
+        for(let a=i-2;a<=i+2;a++) for(let b=j-2;b<=j+2;b++) {
+          const group=cells.get(a*65536+b);
+          if(!group) continue;
+          for(const tree of group) {
+            const d=Math.hypot(tree.x-positionX,tree.z-positionZ);
+            if(d<16 || d>55) continue;
+            const score=1/(1+(d/27)**2);
+            if(birds()*(weight+=score)<score) best=tree;
+          }
+        }
+      }
+      if(best) return {x:best.x,z:best.z,height:(best.h||10)*.73-1.62,reach:29};
+      const spin=birds()*TAU;
+      let at;
+      for(let k=0;k<12;k++) {
+        const angle=spin+k*2.39996, d=38+k*4.8;
+        at={x:positionX+d*Math.cos(angle),z:positionZ+d*Math.sin(angle),height:6,reach:37};
+        if(ctx.terrain && ctx.terrain.isForest && ctx.terrain.isForest(at.x,at.z)) break;
+      }
+      return at;
+    }
+
+    function gustAt(x,z,t) {
+      const field=world.MeadowGrass && world.MeadowGrass.gust;
+      const gust=typeof field==='function' ? field(x,z,t) : NaN;
+      return Number.isFinite(gust) ? clamp(gust) :
+        clamp(.5+.26*Math.sin(.43*x+.145*z-1.08*t)+.17*Math.sin(.15*x-.074*z-.48*t)+.1*Math.sin(.84*x+.41*z-1.95*t));
+    }
+    let ear;
+    function updateBeds(now, t, speed) {
+      const x = positionX, z = positionZ, gust = gustAt(x,z,t);
+      const pace = smooth(speed / 4.3);
+      const low=ctx.player && ctx.player.crouching;
+      const gustPan = -.106 * (rightX + .34 * rightZ);
+      const leafPan = (leafX*rightX + leafZ*rightZ) / (Math.hypot(leafX,leafZ)+3.5);
+      const air = (.034+.036*gust) * (1-.25*canopy) * (low ? .85 : 1);
+      for (const b of beds) {
+        // Every cluster turns at a slightly different pace. A very small,
+        // smooth time drift prevents a repeated gust or insect phrase from
+        // ever lining up at fixed intervals when the listener stands still.
+        if(now>=b.bend) {
+          const rate=b.rate*(1+drift.range(-b.span,b.span));
+          b.source.playbackRate.setTargetAtTime(rate,now,drift.range(.42,1.03));
+          b.bend=now+drift.range(.89,3.36);
+        }
+        let v = air, pan = gustPan, slew = .41;
+        // A gust reaches one side before the other, and a crown can still
+        // be moving once the grass by the listener's feet has settled.
+        if (b.type === 'haze') {
+          const field = .59 + .25 * Math.sin(.294*t + b.side + x*.077 + z*.142)
+                     + .16 * Math.sin(.516*t - b.side*.93 + z*.38 - x*.027)
+                     + .25 * Math.sin(.438*t + z*.237 + x*.097);
+          v=(.018+.056*field)*(1-.73*woods-.09*canopy)*(low ? 1.091 : 1);
+          pan = -.032*b.side; slew = .27;
+        }
+        if (b.type === 'blades') {
+          const g = mix(gust,gustAt(x+1.6*rightX*b.side,z+1.6*rightZ*b.side,t),.64);
+          v = (.009 + .027*g*g + .019*pace) * (1-.76*woods)*(low ? 1.24 : 1);
+          pan = gustPan*.68; slew = .12;
+        }
+        if (b.type === 'crown') {
+          const g=gustAt(x+leafX+4.8*rightX*b.side,z+leafZ+4.8*rightZ*b.side,t-.22);
+          v=(.009+.028*g+.051*g*g)*canopy;
+          pan = leafPan*.31; slew = .29;
+        }
+        const cover=726+1974*(1-canopy)**2;
+        if(b.shade && (b.cutoff===undefined || Math.abs(cover-b.cutoff)>1)) {
+          b.shade.frequency.setTargetAtTime(cover,now,.28);
+          b.cutoff=cover;
+        }
+        if(b.lastGain===undefined || Math.abs(v-b.lastGain)>.000025) {
+          b.level.gain.setTargetAtTime(v,now,slew);
+          b.lastGain=v;
+        }
+        const side=clamp(pan+b.side*b.balance,-1,1);
+        if(b.p && (b.lastPan===undefined || Math.abs(side-b.lastPan)>.001)) {
+          b.p.pan.setTargetAtTime(side,now,.17);
+          b.lastPan=side;
+        }
+      }
+      // Fixed emitters need no extra automation while the listener is still.
+      const moved=!ear || Math.abs(positionX-ear.x)+Math.abs(positionY-ear.y)+Math.abs(positionZ-ear.z)>.002 ||
+        Math.abs(rightX-ear.rightX)+Math.abs(rightZ-ear.rightZ)+Math.abs(sinPitch-ear.pitch)+Math.abs(cosPitch-ear.cosPitch)>.0008;
+      if(moved) {
+        if(!ear) ear={};
+        ear.x=positionX; ear.y=positionY; ear.z=positionZ;
+        ear.rightX=rightX; ear.rightZ=rightZ; ear.pitch=sinPitch; ear.cosPitch=cosPitch;
+      }
+      for(const v of voices) {
+        if(now>v.start+v.length+.2) stopVoice(v);
+        else if(!v.local && (moved || v.flyX || v.flyZ || Math.abs(v.lastRate-v.rate)>.000001)) locate(v,now,false);
+      }
+    }
+    function stopDragon() {
+      if(!dragon) return;
+      dragon.source.stop(); dragon.source.disconnect(); dragon.level.disconnect();
+      releaseDirection(dragon.pan);
+      dragon=null;
+    }
+    function flight(now) {
+      const d = ctx.dragonfly;
+      const dx = d && d.active ? d.x-positionX : Infinity;
+      const dz = d && d.active ? d.z-positionZ : Infinity;
+      const dy = d && d.active ? d.y-positionY : Infinity;
+      const distance = Math.hypot(dx,dy,dz);
+      if (!(distance<3.6)) {
+        if (!dragon) return;
+        if (now-dragon.last < .235) { dragon.level.gain.setTargetAtTime(0,now,.032); return; }
+        stopDragon();
+        return;
+      }
+      const first=!dragon;
+      if (!dragon) {
+        const wing=sample('dragonfly');
+        if(!wing) return;
+        const source=ac.createBufferSource(), level=ac.createGain(), pan=directional(level);
+        level.gain.value=0;
+        source.buffer=wing;
+        source.loop=true; source.connect(level);
+        source.start(now,now%wing.duration);
+        dragon={source,level,pan,last:now,distance};
+      }
+      const radial=now>dragon.last && now<dragon.last+.26 ?
+        clamp((distance-dragon.distance)/(now-dragon.last),-8,8) : 0;
+      dragon.last=now; dragon.distance=distance;
+      const speed = clamp((Number.isFinite(d.speed) ? d.speed : 1.8)/6);
+      const volume = (.068+.057*speed) * smooth((3.6-distance)/1.8) / (1+(distance/.91)**2);
+      dragon.level.gain.setTargetAtTime(volume,now,.038);
+      dragon.source.playbackRate.setTargetAtTime((.959+.1*speed)*343/(343+radial),now,.093);
+      steer(dragon.pan,dx,dy,dz,distance,now,first);
+    }
+
+    // Callers occupy fixed patches of the field. A given patch has a stable
+    // voice and pitch; the listener can walk past it or interrupt a phrase.
+    const habitatSeed = derive(seed,'habitat');
+    let caller;
+    function findCaller() {
+      const scale=9.8, cx=Math.floor(positionX/scale), cz=Math.floor(positionZ/scale);
+      let best, weight=0;
+      for(let x=cx-1; x<=cx+1; ++x) for(let z=cz-1;z<=cz+1;++z) {
+        const local=rng((Math.imul(x,73856093)^Math.imul(z,19349663)^habitatSeed)||81);
+        const px=(x+.09+.82*local())*scale, pz=(z+.09+.82*local())*scale;
+        const distance=Math.hypot(px-positionX,pz-positionZ);
+        if(distance<2.1||distance>14.3) continue;
+        const w=smooth((15-distance)/8.6);
+        if(insects() * (weight+=w) < w) {
+          best={x:px,z:pz,kind:local()<.58?0:2, timbre:Math.floor(local()*4),
+            pitch:.91+.176*local(), level:.052+.041*local(), repeats:1+Math.floor(insects()*3)};
+        }
+      }
+      return best;
+    }
+    function fauna(now,t,speed) {
+      const disturbance = smooth(speed/4.5);
+      if (now >= nextChirp) {
+        const d=caller && Math.hypot(caller.x-positionX,caller.z-positionZ);
+        if (!caller || caller.repeats<1 || d>14 || d<2+.7*disturbance) caller=findCaller();
+        if (caller && (woods<.65 || insects()<.28)) {
+          const b=sample(caller.kind===0 ? 'chirp' : 'scrape',caller.timbre);
+          const vol=caller.level*(1-.78*woods)*(1-.18*disturbance);
+          play(b,caller.pitch*insects.range(.986,1.016),vol,{x:caller.x,z:caller.z,reach:7.6,shy:true});
+          caller.repeats--;
+        }
+        nextChirp=now + insects.range(3.81,6.85)*(1+.29*woods);
+      }
+      if (now >= nextSong) {
+        const angle=insects()*TAU,d=insects.range(7.7,14);
+        const b=sample('tremolo',Math.floor(insects()*3));
+        play(b,insects.range(.911,1.142),insects.range(.017,.036)*(1-.67*woods),{
+          x:positionX+Math.cos(angle)*d,z:positionZ+Math.sin(angle)*d,reach:10.7
+        });
+        nextSong=now+insects.range(4.4,8.4)*(1+.35*woods);
+      }
+      if (now >= nextBrush) {
+        const high=canopy>.2 && rustles()<canopy+.09, angle=rustles()*TAU;
+        const d=high ? rustles.range(1.7,6.1) : rustles.range(.42,2.4);
+        const at=high && branch() || {
+          x:positionX+d*Math.cos(angle),z:positionZ+d*Math.sin(angle),height:high?3.5:-.91
+        };
+        const wind=gustAt(at.x,at.z,t);
+        const turn=high ? Math.abs(wind-gustAt(at.x,at.z,t-.31)) : 0;
+        const power=clamp(wind+.54*turn);
+        const vol=high ? canopy*(.009+.048*power**1.5) : (1-.74*woods)*(.004+.014*power+.052*disturbance);
+        const b=sample(high ? 'leaf' : 'brush',Math.floor(rustles()*4));
+        at.reach=high?6.7:1.75;
+        const tilt=high ? 1.1-.18*(at.size||.43) : 1;
+        play(b,tilt*rustles.range(.83,1.128),vol,at);
+        nextBrush=now+rustles.range(.72,2.44)*(1.23-.49*power-.28*disturbance-.21*canopy);
+      }
+      if (now >= nextWing) {
+        if (!ctx.dragonfly || !ctx.dragonfly.active) {
+          const flutter=!ctx.dragonfly && wings()<.55, direction=wings()<.5?1:-1;
+          const b=sample(flutter ? 'flutter' : 'bee',Math.floor(wings()*2));
+          const forward=wings.range(.67,1.85);
+          play(b,wings.range(.91,1.12),flutter ? .082 : .033,{
+            x:positionX+rightZ*forward, z:positionZ-rightX*forward,
+            flyX:rightX*6.5*direction,flyZ:rightZ*6.5*direction,reach:1.49,height:-.37
+          });
+        }
+        nextWing=now+wings.range(14,39)*(1+.72*woods);
+      }
+      if (now >= nextBird) {
+        const at=perch();
+        const b=sample('bird',Math.floor(birds()*4));
+        play(b,birds.range(.99,1.31),birds.range(.012,.021),at);
+        nextBird=now+birds.range(9,24)*(1-.36*canopy);
+      }
+    }
+    function update(dt, t) {
+      lastClock=t;
+      if (!ac || !awake || !visible()) return;
+      const now = ac.currentTime, player = ctx.player || {}, camera = ctx.camera || defaultCamera;
+      const p = camera.position || defaultCamera.position;
+      if(!Number.isFinite(p.x) || !Number.isFinite(p.z)) return;
+      positionX=p.x; positionZ=p.z; positionY=Number.isFinite(p.y) ? p.y : 1.62;
+      const moved = Math.hypot(positionX-prevX,positionZ-prevZ);
+      prevX=positionX; prevZ=positionZ;
+      const walking = dt>0 && dt < .33 && moved > .00001 && moved < .22 + 12*dt && player.grounded !== false;
+      if (walking) measuredSpeed += (clamp(moved/dt,0,10)-measuredSpeed) * (1-Math.exp(-dt*13));
+      else measuredSpeed=0;
+      const speed = player.grounded === false ? 0 : Number.isFinite(player.speed) ? Math.abs(player.speed) : measuredSpeed;
+      if(moved>3) {
+        nextZone=nextBed=now; caller=null; measuredSpeed=0;
+      }
+      if(now>=nextZone) {
+        const list=world.MeadowTreePositions||null;
+        if(now>=refreshZone || list!==trees || (list && list.length!==treeCount) ||
+            Math.abs(positionX-lastZoneX)+Math.abs(positionZ-lastZoneZ)>.13) {
+          proximity(positionX,positionZ);
+          refreshZone=now+1.23;
+        }
+        nextZone=now+.172;
+      }
+      if (now >= nextBed) {
+        if (look && camera.getWorldDirection) {
+          camera.getWorldDirection(look);
+          const length = Math.hypot(look.x,look.z);
+          if (length>.001) { rightX=-look.z/length; rightZ=look.x/length; }
+          cosPitch=length; sinPitch=look.y||0;
+        }
+        advanceZone(now);
+        updateBeds(now, Number.isFinite(t) ? t : now,speed);
+        fauna(now,Number.isFinite(t) ? t : now,speed);
+        flight(now);
+        nextBed=now+.042;
+      }
+      if(walking && speed>.045 && samples.grassStep0) {
+        const cadence=player.crouching ? 1.41 : player.running ?
+          2.51+.86*smooth((speed-1.6)/4.3) : 1.38+.86*clamp((speed-.35)/2.18);
+        const stride=player.stride>0 ? player.stride : clamp(speed/cadence,.43,2.15);
+        const phase=player.stepPhase;
+        const pace=player.running ? 1.155 : player.crouching ? .86 : 1;
+        let due=false, impact=0;
+        if(Number.isFinite(phase)) {
+          // Camera and foot share a phase. The shoe parts the grass before
+          // weight reaches the ground, so anticipate the next integer rather
+          // than firing the start of the sample at the bottom of the bob.
+          const hz=clamp(speed/stride,.1,4.7);
+          const contact=Math.floor(phase+hz*(.113/pace+Math.min(dt,.033)));
+          if(!Number.isFinite(lastPhase) || phase<lastPhase-.05 || phase>lastPhase+1.5) {
+            lastContact=Math.floor(phase);
+          }
+          if(contact>lastContact) {
+            due=true; impact=(contact-phase)/hz;
+            lastContact=contact;
+          }
+          lastPhase=phase;
+        } else {
+          // A controller with no head motion can still drive sound by distance.
+          stepPhase+=moved/stride;
+          due=stepPhase>=nextStep;
+        }
+        if(due && now-lastStep>.193) {
+          const dry=gait()<smooth((canopy-.3)/.45)*(.135+.54*woods);
+          const variant=(lastVariation+1+Math.floor(gait()*5))%6;
+          const material=dry && samples.litter0 ? 'litter' : 'grassStep';
+          const b=sample(material,variant);
+          const vol=(.08+.053*clamp(speed/5.5))*(player.crouching ? .49 : 1)*(1-.11*canopy);
+          const rate=gait.range(.927,1.09)*pace;
+          const actual=b===samples[material+variant] ? variant : 0;
+          const heel=heelTime(rng(derive(seed,material,actual)))+.0155;
+          const delay=clamp(impact-heel/rate,.006,.079);
+          play(b, rate, vol*gait.range(.89,1.063), {local:true,panFixed:leftFoot*.138,delay});
+          leftFoot=-leftFoot; lastStep=now; lastVariation=variant;
+          stepPhase=clamp(stepPhase-nextStep,0,.24);
+          nextStep=gait.range(.947,1.053);
+        }
+      } else {
+        lastPhase=NaN;
+        if(now-lastStep>.53 || !Number.isFinite(moved) || moved>1.5) {
+          stepPhase=0; nextStep=.48;
+        }
+      }
+    }
+
+    function stopTransientSounds() {
+      for(const v of voices) { v.src.stop(); stopVoice(v); }
+      stopDragon();
+      caller=null;
+      lastStep=-100; lastPhase=NaN; stepPhase=0; nextStep=.48;
+    }
+    function sync() {
+      if(!ac || disposed || !hasStarted) return;
+      clearTimeout(suspendTimer);
+      const now=ac.currentTime, on=visible();
+      if(on!==awake) {
+        const level=master.gain;
+        if(level.cancelAndHoldAtTime) level.cancelAndHoldAtTime(now);
+        else {
+          const previous=level.value;
+          level.cancelScheduledValues(now);
+          level.setValueAtTime(previous,now);
+        }
+        awake=on;
+        if(on) {
+          prevX=prevZ=lastPhase=NaN; nextZone=nextBed=now;
+          level.setTargetAtTime(1.48,now,.19);
+          update(0,lastClock);
+        } else level.linearRampToValueAtTime(0,now+.062);
+      }
+      if(on) {
+        if(ac.state!=='running') return ac.resume();
+      } else {
+        const session=ac;
+        suspendTimer=setTimeout(()=>{
+          if(disposed || visible() || ac!==session) return;
+          // The old footfall/wing pass must not resume in a different view.
+          stopTransientSounds();
+          if(ac.state==='running') ac.suspend().catch(()=>{});
+        },110);
+      }
+    }
+    function applyState() {
+      if(documentHidden || muted || !volume) cancelWork();
+      else enqueue();
+      Promise.resolve(sync()).catch(()=>{});
+    }
+    function visibility() {
+      documentHidden=document.hidden;
+      applyState();
+    }
+    async function start() {
+      if(disposed) return false;
+      const Constructor=world.AudioContext || world.webkitAudioContext;
+      if(!Constructor) return false;
+      try {
+        if(!ac) {
+          try { ac=new Constructor({latencyHint:'interactive'}); } catch (_) { ac=new Constructor(); }
+        }
+        // Unlock in the click itself, even if the scene is still loading
+        // and paused. The master stays at zero until it is safe to fade in.
+        const session=ac;
+        if((!hasStarted || visible()) && ac.state!=='running') await ac.resume();
+        if(disposed || ac!==session) return false;
+        if(!hasStarted) {
+          if(!tasks.length && !Object.keys(raw).length) plan();
+          try { prepare(); } catch (_) { teardown(); return false; }
+          if(typeof document!=='undefined') {
+            documentHidden=document.hidden;
+            document.addEventListener('visibilitychange',visibility);
+          }
+          hasStarted=true; enqueue();
+        }
+        await sync();
+        return !disposed && ac===session && (!visible() || ac.state==='running');
+      } catch (_) { return false; }
+    }
+    function setMuted(v) {
+      if(muted===!!v) return;
+      muted=!!v; applyState();
+    }
+    function setVolume(value) {
+      if(disposed || !Number.isFinite(value)) return;
+      const previous=volume;
+      volume=clamp(value);
+      if(sceneBus) sceneBus.gain.setTargetAtTime(volume,ac.currentTime,.018);
+      if((volume===0)!==(previous===0)) applyState();
+    }
+    function setPaused(v) {
+      if(paused===!!v) return;
+      paused=!!v; applyState();
+    }
+    function teardown() {
+      cancelWork();
+      tasks.length=0;
+      for(const key of Object.keys(raw)) delete raw[key];
+      clearTimeout(suspendTimer);
+      if(hasStarted && typeof document!=='undefined') document.removeEventListener('visibilitychange',visibility);
+      stopTransientSounds();
+      for(const p of directions.keys()) {
+        p.input.disconnect();
+        for(const ear of p.ears) {
+          ear.low.disconnect(); ear.high.disconnect(); ear.delay.disconnect(); ear.level.disconnect();
+        }
+        p.merger.disconnect();
+      }
+      directions.clear();
+      for(const b of beds) {
+        b.source.stop(); b.source.disconnect(); b.level.disconnect();
+        if(b.p) b.p.disconnect();
+        if(b.shade) b.shade.disconnect();
+      }
+      beds.length=nearby.length=weights.length=0; cells=null; trees=null;
+      for(const tag of Object.keys(samples)) delete samples[tag];
+      for(const node of [eventBus,reflection,sceneBus,master]) if(node) node.disconnect();
+      if(ac && ac.state!=='closed') ac.close().catch(()=>{});
+      ac=eventBus=reflection=sceneBus=master=null;
+      hasStarted=awake=false;
+      if(!disposed) plan();
+    }
+    function dispose() {
+      if(disposed) return;
+      disposed=true; teardown();
+    }
+    if(world.AudioContext || world.webkitAudioContext) { plan(); enqueue(); }
+    return {start,setMuted,setVolume,setPaused,update,dispose};
+  }
+  world.MeadowAudio={build};
+})(window);

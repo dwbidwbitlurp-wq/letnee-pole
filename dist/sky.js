@@ -1,0 +1,903 @@
+/*
+ * Summer meadow | sunlight and weather.
+ *
+ * One periodic 9.6 km weather volume sampled in world space above the hills.
+ * Clusters of irregular condensation plumes are baked offline. A voxel
+ * stores sqrt(extinction) and incident daylight times sqrt(extinction);
+ * interpolating the ratio preserves fine, bright, optically thin cloud edges.
+ * The terrain's cloud-shadow mask comes from the same volume along the sun.
+ */
+(function () {
+  'use strict';
+  const weather = window.MeadowSkyAtlas;
+  const tile = 9600, lower = 1120, thickness = 620;
+  let pattern, active;
+
+  function unpack(source, count, channels) {
+    const bytes = atob(source), values = new Uint8Array(count * channels);
+    let cursor = 0, dest = 0;
+    function nextRun() {
+      let value = 0, shift = 0, part;
+      do {
+        part = bytes.charCodeAt(cursor++);
+        value |= (part & 127) << shift;
+        shift += 7;
+      } while (part & 128);
+      return value;
+    }
+    while (cursor < bytes.length) {
+      dest += channels * nextRun();
+      const size = channels * nextRun();
+      for (let k = 0; k < size; k++) values[dest++] = bytes.charCodeAt(cursor++);
+    }
+    return values;
+  }
+
+  function sheet(T, data, size=256) {
+    const tex = new T.DataTexture(data, size, size, T.RGBAFormat, T.UnsignedByteType);
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    tex.magFilter = T.LinearFilter;
+    tex.minFilter = T.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  function getCloudPattern(T) {
+    if (!pattern) {
+      const field = weather ? unpack(weather.pattern, 65536, 4) : new Uint8Array(262144);
+      pattern = sheet(T, field);
+      pattern.name = 'Sunlight / meadow cloud shadow projection';
+    }
+    return pattern;
+  }
+
+  // Multi-source distance transform on the periodic x/z grid. An
+  // eight-neighbour step gives a conservative Chebyshev bound. Stored in
+  // the unused GBA channels of the cirrus texture; no new sampler.
+  function emptySpace(data, mask, channel) {
+    const queue = new Uint16Array(65536), offset = 8192*(channel-1);
+    let read = 0, write = 0;
+    for (let i=0; i<65536; i++) {
+      if ((mask.charCodeAt(offset+(i >> 3)) >> (i&7)) & 1) queue[write++] = i;
+      else data[i*4+channel] = 255;
+    }
+    while (read < write) {
+      const i = queue[read++], d = data[i*4+channel]+1;
+      const x = i&255, z = i>>8;
+      for (let dz=-1; dz<=1; dz++) for (let dx=-1; dx<=1; dx++) {
+        const j = ((z+dz)&255)*256+((x+dx)&255);
+        if (data[j*4+channel] <= d) continue;
+        data[j*4+channel] = d;
+        queue[write++] = j;
+      }
+    }
+  }
+
+  function cirrus(T,volume) {
+    const data = new Uint8Array(262144);
+    if (weather) {
+      if (weather.occupied && volume && volume.width>=384) {
+        const mask = atob(weather.occupied);
+        for (let k=1; k<=3 && k*8192<=mask.length; k++) emptySpace(data,mask,k);
+      }
+      const b = atob(weather.cirrus);
+      for (let i = 0; i < b.length; i++) data[i * 4] = b.charCodeAt(i);
+    }
+    const t = sheet(T, data);
+    t.name = 'Sheared ice crystals';
+    return t;
+  }
+
+  function upperBank(T) {
+    const data = weather && weather.upper ? unpack(weather.upper,512*512,4) : new Uint8Array(4*512*512);
+    const tex = sheet(T,data,512);
+    tex.name = 'Sunlit upper deck / height-dependent condensate';
+    return tex;
+  }
+
+  function distantBank(T, maxTextureSize) {
+    const n = 2048 * 128;
+    const raw = weather && weather.distant ? unpack(weather.distant, n, 2) : new Uint8Array(2*n);
+    const width = 2 ** Math.floor(Math.log2(Math.min(2048,maxTextureSize)));
+    const stride = 2048 / width;
+    const rgba = new Uint8Array(4 * width * 128);
+    for (let i=0; i<width*128; i++) {
+      let depth = 0, light = 0;
+      for (let j=i*stride; j<(i+1)*stride; j++) {
+        depth += raw[j*2]; light += raw[j*2+1];
+      }
+      rgba[i*4] = depth/stride+.5; rgba[i*4+1] = light/stride+.5;
+    }
+    const tex = new T.DataTexture(rgba,width,128,T.RGBAFormat,T.UnsignedByteType);
+    tex.wrapS = T.RepeatWrapping;
+    tex.wrapT = T.ClampToEdgeWrapping;
+    tex.magFilter = T.LinearFilter;
+    // The azimuth seam wraps across two texels. An implicit derivative
+    // there would erroneously select a blurred mip level for one quad.
+    tex.minFilter = T.LinearFilter;
+    tex.generateMipmaps = false;
+    tex.name = 'Far bank / wind-driven radial cloud deck';
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  // WebGL 1 has no 3-D samplers. A sheet of RGBA tiles encodes adjacent
+  // heights in RG and BA, so hardware filtering plus one mix is trilinear.
+  // Single-texel gutters are copied across the periodic x/z boundaries.
+  function slicedMedium(T, field, size, depth) {
+    const cols = Math.ceil(Math.sqrt(depth)), rows = Math.ceil(depth/cols);
+    const side = size+2, width = cols*side, height = rows*side;
+    const data = new Uint8Array(4*width*height);
+    for (let layer=0; layer<depth; layer++) {
+      const px = (layer%cols)*side, pz = Math.floor(layer/cols)*side;
+      const next = Math.min(layer+1,depth-1);
+      for (let z=0; z<side; z++) {
+        const j = (z+size-1)%size;
+        const lo = (layer*size+j)*size, hi = (next*size+j)*size;
+        let dest = ((pz+z)*width+px)*4;
+        for (let x=0; x<side; x++) {
+          const i = (x+size-1)%size;
+          data[dest++] = field[(lo+i)*2];
+          data[dest++] = field[(lo+i)*2+1];
+          data[dest++] = field[(hi+i)*2];
+          data[dest++] = field[(hi+i)*2+1];
+        }
+      }
+    }
+    const texture = new T.DataTexture(data,width,height,T.RGBAFormat,T.UnsignedByteType);
+    texture.minFilter = texture.magFilter = T.LinearFilter;
+    texture.needsUpdate = true;
+    texture.name = 'Cumulus / trilinear height slices';
+    return { texture, data:field, width:size, depth, slices:new T.Vector4(size,depth,cols,rows) };
+  }
+
+  // Low-memory devices never allocate the high-resolution RG volume. Decode
+  // only occupied voxels, averaging extinction and premultiplied daylight
+  // into smaller bricks. A box-filter conserves optical thickness at each LOD.
+  function medium(T, downscale, sliced) {
+    const n = weather.size, h = weather.depth;
+    const size = n/downscale, depth = h/downscale;
+    let field;
+    if (downscale === 1) field = unpack(weather.volume, n * n * h, 2);
+    else {
+      const bytes = atob(weather.volume);
+      const shift = Math.round(Math.log2(downscale)), div = 3*shift;
+      const half = (1 << div) >> 1;
+      const accum = new Uint16Array(size * size * depth * 2);
+      let cursor = 0, index = 0;
+      function fetchCount() {
+        let v = 0, s = 0, byte;
+        do {
+          byte = bytes.charCodeAt(cursor++);
+          v |= (byte & 127) << s;
+          s += 7;
+        } while (byte & 128);
+        return v;
+      }
+      while (cursor < bytes.length) {
+        index += fetchCount();
+        let todo = fetchCount();
+        while (todo > 0) {
+          const plane = (index/n)|0, x = index-plane*n;
+          const z = (plane/n)|0, y = plane-z*n;
+          const base = ((z >> shift)*size+(y >> shift))*size;
+          const run = Math.min(todo,n-x);
+          for (let k=x; k<x+run; k++) {
+            const j = (base + (k >> shift))*2;
+            const d = bytes.charCodeAt(cursor++), l = bytes.charCodeAt(cursor++);
+            accum[j] += (d*d + half) >> div;
+            accum[j+1] += (d*l + half) >> div;
+          }
+          todo -= run;
+          index += run;
+        }
+      }
+      field = new Uint8Array(accum.length);
+      for (let i=0; i<accum.length; i+=2) {
+        if (!accum[i]) continue;
+        const root = Math.sqrt(accum[i]);
+        field[i] = Math.min(255,root+.5);
+        field[i+1] = Math.min(255,accum[i+1]/root+.5);
+      }
+    }
+    if (sliced) return slicedMedium(T,field,size,depth);
+    const tex = new T.Data3DTexture(field, size, size, depth);
+    tex.format = T.RGFormat;
+    tex.type = T.UnsignedByteType;
+    tex.minFilter = tex.magFilter = T.LinearFilter;
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    tex.wrapR = T.ClampToEdgeWrapping;
+    tex.generateMipmaps = false;
+    tex.needsUpdate = true;
+    tex.name = 'Cumulus / extinction and multiple-scatter response';
+    return { texture:tex, data:field, width:size, depth };
+  }
+
+  // Only the medium moves slowly. The solar disk, sky colour and the
+  // eye's adaptation stay full-resolution regardless of the weather budget.
+  const mediumShader = `
+    #ifdef SLICED_WEATHER
+      uniform sampler2D uCloud;
+      uniform vec4 uSlices;
+      vec2 densityAt(vec3 p) {
+        float height = clamp(p.z*uSlices.y-.5,0.,uSlices.y-1.);
+        float layer = floor(height);
+        vec2 cell = vec2(mod(layer,uSlices.z),floor(layer/uSlices.z));
+        vec2 uv = (fract(p.xy)*uSlices.x+1.)/(uSlices.x+2.);
+        vec4 v = texture2D(uCloud,(cell+uv)/uSlices.zw);
+        return mix(v.rg,v.ba,fract(height));
+      }
+    #else
+      uniform highp sampler3D uCloud;
+      vec2 densityAt(vec3 p) { return textureLod(uCloud,p,0.).rg; }
+    #endif
+    uniform sampler2D uCirrus;
+    uniform float uTime;
+    uniform vec3 uWeatherEye;
+    uniform sampler2D uUpper;
+
+    // Higher, less opaque air crosses the field faster. Its four distinct
+    // heights preserve slant paths at the rim of the condensation banks.
+    vec2 upperDeck(vec3 d) {
+      if (d.y < .145) return vec2(0.);
+      vec2 eye = uWeatherEye.xz - vec2(3.9,1.3275)*uTime;
+      vec2 p = (eye + d.xz*((2495.-uWeatherEye.y)/d.y)) / 20480.;
+      vec2 dp = d.xz * (110./(20480.*d.y));
+      vec4 c = vec4(texture2D(uUpper,p).r, texture2D(uUpper,p+dp).g,
+                    texture2D(uUpper,p+2.*dp).b, texture2D(uUpper,p+3.*dp).a);
+      // Optical depth from each height to the sun. The lower surfaces
+      // receive cool skylight; shafts cut through irregular breaks above.
+      vec2 sx = vec2(-.44,-.57) * (110./(.69*20480.));
+      vec3 l0 = texture2D(uUpper,p+sx*1.65).gba;
+      vec2 l1 = texture2D(uUpper,p+dp+sx*1.4).ba;
+      float l2 = texture2D(uUpper,p+2.*dp+sx).a;
+      vec4 depth = c*c;
+      vec4 tau = .32*depth + vec4(dot(l0*l0,vec3(.90,.77,.58)),
+                                  dot(l1*l1,vec2(.90,.82)),l2*l2,0.);
+      vec4 light = vec4(.12) + .58*exp2(-2.48*tau) + .30*exp2(-.58*tau);
+      vec4 tr = exp2(-1.04 * depth / d.y);
+      vec4 a = (1.-tr) * vec4(1.,tr.x,tr.x*tr.y,tr.x*tr.y*tr.z);
+      return vec2(dot(a,light),dot(a,vec4(1.))) * smoothstep(.145,.32,d.y);
+    }
+
+    float air(vec2 p) {
+      // Fixed LOD keeps a change of viewing angle from stirring the medium.
+      // The soft depth transition is independent of screen-space derivatives.
+      return texture2D(uCirrus,p,-10.).r - .58;
+    }
+    // Conservative bounds for all columns, mid-level columns and high
+    // columns. The guard covers both trilinear support and quantization.
+    // The highest possible updraft still maps z=.50 and .75 into slices
+    // 8+ and 14+, even when the low-memory volume combines pairs of layers.
+    float lastHeight(vec2 origin, vec2 travel) {
+      float radius = 3.25 + 16.*max(abs(travel.x),abs(travel.y));
+      vec3 gap = vec3(1.);
+      for (int j=0; j<8; j++) {
+        vec2 p = origin + travel*((float(j)+.5)*.125);
+        vec3 distanceField = texture2D(uCirrus,p,-10.).gba;
+        gap.x = min(gap.x,distanceField.x);
+        if (j>=4) gap.y = min(gap.y,distanceField.y);
+        if (j>=6) gap.z = min(gap.z,distanceField.z);
+      }
+      gap *= 255.;
+      if (gap.x > radius) return 0.;
+      if (gap.y > radius) return .5;
+      if (gap.z > radius) return .75;
+      return .979;
+    }
+
+    // Components: incident daylight integral and opacity.
+    vec2 marchCloud(vec3 d, float seed) {
+      float y = d.y;
+      if (y < .028) return vec2(0.);
+      vec2 base = (uWeatherEye.xz + d.xz * ((1120. - uWeatherEye.y) / y)) / 9600.;
+      vec2 advance = d.xz * (620. / (9600. * y));
+      #if defined(ECONOMY_SKY)
+        float steps = floor(mix(68., 18., smoothstep(.075,.52,y)));
+        const int maxSteps = 68;
+      #else
+        float steps = floor(mix(133., 38., smoothstep(.065,.55,y)));
+        const int maxSteps = 133;
+      #endif
+      float slice = 1. / steps;
+      float ds = 620. * slice / y;
+      vec3 delta = vec3(advance, 1.) * slice;
+      // Local updrafts, moisture and horizontal shear move at different
+      // rates relative to the bulk wind. Turrets rise and decay without
+      // detaching from the approximately level condensation surface.
+      vec2 q = base + advance * .23;
+      vec2 swirl = vec2(air(q*3.2 + vec2(.0015,.0003)*uTime),
+                        air(q*4.2 + vec2(.4,-.0017*uTime)));
+      float updraft = air(q*2.7 + vec2(.074,.21) + vec2(-.00087,.00031)*uTime);
+      float moisture = air(q*3.8 + vec2(.53,.04) + vec2(.00042,.0012)*uTime);
+      float growth = .69 * updraft + .21 * swirl.x;
+      float extinction = .031 * ds * exp2(1.63 * moisture);
+      vec3 p = vec3(base + swirl * .0035, 0.) + delta * (.50 + (seed - .50)*.29);
+      vec2 shear = swirl * .0065 + vec2(sin(uTime*.033),cos(uTime*.043)) * .001;
+      float limit = lastHeight(base+swirl*.0035,advance+shear);
+      if (limit == 0.) return vec2(0.);
+      delta.xy += shear * slice;
+      float l = 0., tr = 1.;
+      for (int i=0; i < maxSteps; i++) {
+        if (float(i) >= steps || tr < .015 || p.z > limit) break;
+        vec3 probe = vec3(p.xy, p.z - growth*p.z*(1.-p.z));
+        vec2 s = densityAt(probe);
+        float da = tr * (1. - exp2(-extinction * s.x * s.x));
+        l += da * min(1., s.y / max(.0039,s.x));
+        tr -= da;
+        p += delta;
+      }
+      return vec2(l,1.-tr);
+    }
+  `;
+
+  const probeFragmentShader = `
+    varying vec2 vBank;
+    ${mediumShader}
+    void main() {
+      // Hemioctahedral projection fills all four corners, no seam at zenith.
+      vec2 q = vec2(vBank.x + vBank.y, vBank.y - vBank.x) * .5;
+      vec3 ray = normalize(vec3(q.x, max(0.,1. - abs(q.x) - abs(q.y)), q.y));
+      float seed = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(.06711056,.00583715))));
+      gl_FragColor = vec4(marchCloud(ray, seed), upperDeck(ray));
+    }
+  `;
+
+  const skyLookup = `
+    uniform sampler2D uBankA;
+    uniform sampler2D uBankB;
+    uniform vec3 uShiftA;
+    uniform vec3 uShiftB;
+    uniform vec2 uDrift;
+    uniform float uBlend;
+
+    vec2 weatherUV(vec3 d, vec3 shift, float h) {
+      // Backproject the ray to an advected point in the atmosphere, then
+      // project from that bank's observer, not the current camera.
+      vec2 q = d.xz * (h - cameraPosition.y) + shift.xz * d.y;
+      float k = abs(q.x) + abs(q.y) + d.y * (h - shift.y);
+      return vec2(q.x-q.y,q.y+q.x) * (.5 / k) + .5;
+    }
+    vec4 lookupWeather(sampler2D bank, vec3 d, vec3 shift, float drift) {
+      // The two boundary layers do not share an angular speed. Advect
+      // each at its own representative height, including camera parallax.
+      vec2 nearDeck = texture2D(bank,weatherUV(d,shift,1250.)).rg;
+      vec3 travel = vec3(shift.x - 3.9*drift,shift.y,shift.z - 1.3275*drift);
+      vec2 farDeck = texture2D(bank,weatherUV(d,travel,2650.)).ba;
+      return vec4(nearDeck,farDeck);
+    }
+    vec4 column(vec3 d, float y, float seed) {
+      vec4 a = lookupWeather(uBankA,d,uShiftA,uDrift.x);
+      if (uBlend < .001) return a;
+      vec4 b = lookupWeather(uBankB,d,uShiftB,uDrift.y);
+      return mix(a,b,uBlend);
+    }
+  `;
+
+  // The full volume is integrated into a rolling, double-buffered hemisphere,
+  // not ray-marched once per display pixel per frame. Only complete maps are
+  // shown. Each is advected continuously and crossfaded by time, independent
+  // of frame rate. A 180° turn never has to wait on a new probe.
+  function bankCache(ctx, uniforms, volume, economy) {
+    const { THREE:T, renderer:r, camera } = ctx;
+    const edge = Math.min(economy ? (ctx.mobile ? 704 : 896) : 1536,
+                          r.capabilities.maxTextureSize || 1536);
+    const quadCamera = new T.OrthographicCamera(-1,1,1,-1,.1,10);
+    quadCamera.position.z = 1;
+    const quadScene = new T.Scene();
+    const settings = { uWeatherEye:{value:new T.Vector3()}, uCloud:{value:volume.texture},
+                       uTime:{value:0}, uCirrus:uniforms.uCirrus, uUpper:uniforms.uUpper };
+    const defines = economy ? { ECONOMY_SKY:1 } : {};
+    if (volume.slices) {
+      defines.SLICED_WEATHER = 1;
+      settings.uSlices = { value:volume.slices };
+    }
+    const mat = new T.ShaderMaterial({
+      name:'Cumulus optical-depth cache', uniforms:settings,
+      vertexShader:`
+        varying vec2 vBank;
+        void main() {
+          vBank = position.xy;
+          gl_Position = vec4(position.xy,0.,1.);
+        }
+      `, fragmentShader:probeFragmentShader, defines,
+      depthTest:false, depthWrite:false, toneMapped:false, blending:T.NoBlending
+    });
+    const quad = new T.Mesh(new T.PlaneGeometry(2,2),mat);
+    quad.frustumCulled = false;
+    quadScene.add(quad);
+
+    function makeBank() {
+      const target = new T.WebGLRenderTarget(edge,edge,{
+        minFilter:T.LinearFilter, magFilter:T.LinearFilter, generateMipmaps:false,
+        depthBuffer:false, stencilBuffer:false
+      });
+      target.texture.name = 'Hemispherical cloud radiance / opacity';
+      target.scissorTest = true;
+      return { target, eye:new T.Vector3(), time:0, row:0 };
+    }
+    let a = makeBank(), b = makeBank(), lastRevision = -1;
+    let last = -Infinity, blendStart = -1;
+    const eye = new T.Vector3();
+    Object.assign(uniforms,{
+      uShiftA:{value:new T.Vector3()}, uShiftB:{value:new T.Vector3()}, uDrift:{value:new T.Vector2()},
+      uBankA:{value:a.target.texture}, uBankB:{value:b.target.texture}, uBlend:{value:0}
+    });
+
+    function fill(bank, rows) {
+      const prev = r.getRenderTarget();
+      const face = r.getActiveCubeFace ? r.getActiveCubeFace() : 0;
+      const level = r.getActiveMipmapLevel ? r.getActiveMipmapLevel() : 0;
+      const shadow = r.shadowMap, need = shadow.needsUpdate;
+      const wasAuto = shadow.autoUpdate, clear = r.autoClear;
+      const xr = r.xr, enabled = xr && xr.enabled;
+      const h = Math.min(rows,edge-bank.row);
+      bank.target.scissor.set(0,bank.row,edge,h);
+      settings.uWeatherEye.value.copy(bank.eye);
+      settings.uTime.value = bank.time;
+      try {
+        r.autoClear = false;
+        shadow.autoUpdate = shadow.needsUpdate = false;
+        if (xr) xr.enabled = false;
+        r.setRenderTarget(bank.target);
+        r.render(quadScene,quadCamera);
+        bank.row += h;
+      } finally {
+        r.setRenderTarget(prev,face,level);
+        shadow.needsUpdate = need;
+        shadow.autoUpdate = wasAuto;
+        r.autoClear = clear;
+        if (xr) xr.enabled = enabled;
+      }
+    }
+
+    function update(t,wind) {
+      eye.set(camera.position.x-wind.x,camera.position.y,camera.position.z-wind.y);
+      // A teleport between the paths is small compared with the height of
+      // the deck. Reproject the last complete bank, only restarting the
+      // unfinished one. Never stall the display with an extra full pass.
+      const distance2 = eye.distanceToSquared(a.eye);
+      if (ctx.viewRevision !== lastRevision && distance2 > 3600) {
+        b.row = 0;
+        blendStart = -1;
+      }
+      if (!a.row || distance2 > 810000 || t < last || t-last > 12) {
+        a.eye.copy(eye);
+        a.time = t; a.row = 0; b.row = 0;
+        blendStart = -1;
+        fill(a,edge);
+      } else if (t > last && b.row < edge) {
+        if (b.row === 0) {
+          // Predict advection only. Player movement is handled by reprojection.
+          b.time = t + 2.5;
+          b.eye.set(eye.x - 13., eye.y, eye.z - 4.425);
+        }
+        // Slow devices can trade a little weather cadence for frame time;
+        // the continuous wind projection still runs every frame.
+        const budget = Math.min(economy ? .056 : .034,t-last);
+        const rows = Math.max(2,Math.ceil(edge*budget/3.2));
+        fill(b,rows);
+        if (b.row === edge) blendStart = t;
+      }
+      let blend = blendStart < 0 ? 0 : Math.min(1,(t-blendStart)/1.17);
+      if (blend >= 1) {
+        const old = a; a = b; b = old;
+        b.row = 0;
+        blend = 0; blendStart = -1;
+      }
+      last = t;
+      lastRevision = ctx.viewRevision;
+      uniforms.uBlend.value = blend*blend*(3-2*blend);
+      uniforms.uBankA.value = a.target.texture;
+      uniforms.uBankB.value = blend > 0 ? b.target.texture : a.target.texture;
+      uniforms.uDrift.value.set(t-a.time,t-b.time);
+      uniforms.uShiftA.value.set(eye.x-a.eye.x,a.eye.y,eye.z-a.eye.z);
+      uniforms.uShiftB.value.set(eye.x-b.eye.x,b.eye.y,eye.z-b.eye.z);
+    }
+    function dispose() {
+      a.target.dispose(); b.target.dispose(); mat.dispose(); quad.geometry.dispose();
+    }
+    return { update, dispose };
+  }
+
+  function exposureMeter(ctx,uniforms) {
+    const { THREE:T, terrain, camera } = ctx;
+    const dir = new T.Vector3(), origin = new T.Vector3();
+    const sample = terrain && (terrain.forest || terrain.isForest);
+    const ranges = [4,9,15,23,32,42,55,72,90,120];
+    let last = -Infinity, previous = -1, exposure = 0, target = 0, vapour = 0;
+    function evaluate() {
+      const p = camera.position;
+      // The moist foreground air in the shaded valley makes the high
+      // scattering veil easier to see. Base this on the broad terrain,
+      // never on individual tree locations or the player's head bob.
+      const level = terrain && terrain.height ? terrain.height(p.x,p.z) : p.y-1.6;
+      const dew = Math.min(1,Math.max(0,-level/27));
+      vapour = dew*dew*(3-2*dew);
+      camera.getWorldDirection(dir);
+      const heading = Math.atan2(dir.x, -dir.z);
+      let area = 0, near = 0;
+      if (sample) for (let i=-5; i<=5; i++) {
+        const yaw = heading + i * .129;
+        const x = Math.sin(yaw), z = -Math.cos(yaw);
+        let shade = 0;
+        for (const distance of ranges) {
+          const covered = +sample(p.x + x*distance,p.z + z*distance);
+          shade = Math.max(shade,covered*Math.exp(-distance/42));
+        }
+        area += shade / 11;
+      }
+      const trees = window.MeadowTreePositions;
+      if (trees) {
+        for (let i=0; i<trees.length; i++) {
+          const tree = trees[i], x = tree.x-p.x, z = tree.z-p.z;
+          if (Math.abs(x)>19 || Math.abs(z)>19) continue;
+          const range = Math.max(.5,Math.sqrt(x*x+z*z));
+          const spread = Math.max(2,Math.min(9,Number(tree.r)||4));
+          const d = Math.max(0,Math.min(1, (spread*1.65 + 6 - range)/7));
+          const facing = .8 + .2*Math.max(-1, (x*dir.x + z*dir.z)/range);
+          near = Math.max(near, d*d*(3-2*d) * facing);
+        }
+      }
+      const forest = Math.min(1,Math.max(0,(area-.025)*2.65));
+      return Math.min(1,1-(1-forest)*(1-near));
+    }
+    return function meter(dt,t) {
+      const jumped = previous !== ctx.viewRevision || last > t ||
+                     origin.distanceToSquared(camera.position) > 400;
+      if (jumped || t-last > .125 || last === -Infinity) {
+        origin.copy(camera.position);
+        target = evaluate();
+        last = t;
+        previous = ctx.viewRevision;
+      }
+      exposure = jumped ? target : exposure + (target-exposure) * (1-Math.exp(-dt*1.18));
+      const moisture = uniforms.uVapour;
+      moisture.value = jumped ? vapour : moisture.value+(vapour-moisture.value)*(1-Math.exp(-dt*.31));
+      return exposure;
+    };
+  }
+
+  const vertexShader = `
+    varying vec3 vRay;
+    void main() {
+      vRay = position;
+      // Sky rotates with the view, not with the camera's position.
+      vec4 horizon = projectionMatrix * vec4(mat3(viewMatrix) * position, 1.);
+      gl_Position = horizon.xyww;
+    }
+  `;
+
+  const fragmentShader = `
+    varying vec3 vRay;
+    uniform vec3 uSun;
+    uniform vec2 uWind;
+    uniform float uTime;
+    uniform float uCanopy;
+    uniform float uVapour;
+    uniform sampler2D uCirrus;
+    uniform sampler2D uPattern;
+    uniform sampler2D uDistant;
+
+
+    // Wavelength-dependent haze is strongest just above the distant land.
+    vec3 clearSky(vec3 ray, float mu) {
+      float y = max(ray.y, 0.);
+      float path = exp(-3.97 * min(y,.45) - 1.3 * max(0.,y-.45));
+      vec3 zenith = vec3(.176,.365,.581);
+      vec3 sky = zenith + vec3(.445,.35,.232) * path;
+      sky += vec3(.019,.024,.028) * smoothstep(.165,.29,y) * (1.-smoothstep(.34,.52,y));
+      sky -= vec3(.021,.017,.008) * smoothstep(.274,.493,y);
+      sky += vec3(.048,.045,.02) * pow(max(mu, 0.), 75.);
+      // More light scatters above the sunlit eastern ridge than over
+      // the cooler forest. Both gradients are tied to the world, not to
+      // the frame, and vanish towards the zenith.
+      float east = smoothstep(-.506,.408,ray.x);
+      float nearHaze = smoothstep(.015,.085,y)*(1.-smoothstep(.14,.226,y));
+      float upperHaze = smoothstep(.174,.36,y)*(1.-smoothstep(.53,.72,y));
+      vec3 scatter = vec3(.044,.027,.025) * ((east-.075)*nearHaze)
+                   + vec3(.096,.075,.062) * ((east-.384)*upperHaze);
+      float band = smoothstep(.10,.18,y)*(1.-smoothstep(.25,.33,y));
+      scatter -= vec3(.014,.007,.002) * band * (1.-east);
+      sky += scatter * (1.-.84*uVapour);
+      sky = mix(vec3(.688,.739,.790),sky,smoothstep(-.01,.058,y));
+      return sky;
+    }
+
+    float thinClouds(vec3 d, float elevation) {
+      vec2 uv = (d.xz / (elevation + .025) + (cameraPosition.xz - 2.45 * uWind) / 7600.) * .163;
+      uv = mat2(.998,-.063,.063,.998) * uv;
+      float q = texture2D(uCirrus, uv * vec2(.76,.67)).r;
+      float w = texture2D(uCirrus, uv * vec2(.94,1.8) + vec2(.3, .11*q)).r;
+      float n = texture2D(uCirrus, uv * vec2(.71,2.31) + vec2(.57,.21*q + .12*w)).r;
+      float f = texture2D(uCirrus, uv * vec2(1.25,4.13) + vec2(.04*w,.16*q + .12*w)).r;
+      float r = texture2D(uCirrus, uv * vec2(2.8,5.21) + vec2(.15*q,.054*n + .081*w)).r;
+      float streak = smoothstep(.481,.754,.115*q + .252*n + .18*w + .287*f + .166*r);
+      float band = abs(elevation-.206-.07*(q-.52));
+      float opacity = .029 + .195 * exp(-8.1*band) * (.74+.51*w);
+      return streak * smoothstep(.025,.16,elevation) * opacity;
+    }
+
+    #if defined(CACHED_WEATHER)
+      ${skyLookup}
+    #elif defined(WEATHER_VOLUME)
+      ${mediumShader.replace('uniform sampler2D uCirrus;', '').replace('uniform float uTime;', '')}
+      vec4 column(vec3 d, float y, float seed) { return vec4(marchCloud(d,seed),upperDeck(d)); }
+    #else
+      vec4 column(vec3 d, float y, float seed) {
+        vec2 base = (cameraPosition.xz - uWind + d.xz * ((1120. - cameraPosition.y) / y)) / 9600.;
+        vec2 advance = d.xz * (620. / (9600. * y));
+        vec4 a = texture2D(uPattern, base + advance*.204);
+        vec4 b = texture2D(uPattern, base + advance*.485);
+        float lo = a.g, hi = b.b * (1.-lo);
+        float scatter = .80 * a.a + .2 * b.a;
+        return vec4(scatter,lo+hi,0.,0.);
+      }
+    #endif
+
+    // Far cloudlets have a lifetime of several minutes, not one fixed
+    // ring circling the observer. Backproject a ray into each advected
+    // generation. Across the sky the same wind now has a different
+    // apparent speed and may even reverse its projected direction.
+    vec2 distantCloud(vec3 d, float age, float generation) {
+      vec2 eye = cameraPosition.xz - vec2(5.2,1.77)*age;
+      vec2 p = d.xz*(1410.-cameraPosition.y) + eye*d.y;
+      float elevation = (1410.*d.y) / length(vec3(p,1410.*d.y));
+      float az = atan(p.x,-p.y) + generation*2.39996323;
+      vec2 uv = vec2(.5+az*.159154943, elevation/.246);
+      // A periodic horizontal lookup. Avoid an artificially blurred seam
+      // where atan jumps from +pi to -pi.
+      return texture2D(uDistant,uv).rg * (1.-smoothstep(.212,.245,elevation));
+    }
+
+    vec3 farBank(vec3 sky, vec3 d, float y, float mu) {
+      if (d.y < .004 || d.y >= .246) return sky;
+      float cycle = uTime/390.;
+      float phase = fract(cycle);
+      float age = 390.*phase;
+      vec2 bank = distantCloud(d,age,floor(cycle));
+      if (phase > .10) {
+        vec2 next = distantCloud(d,age-390.,floor(cycle)+1.);
+        bank = mix(bank,next,smoothstep(.10,.90,phase));
+      }
+      float shade = smoothstep(.21,.79,bank.y / max(.002,bank.x));
+      float a = pow(bank.x,.76) * smoothstep(.001,.022,d.y) * (1.-smoothstep(.20,.244,y));
+      vec3 scatter = mix(vec3(.619,.646,.729),vec3(.817,.813,.851),shade);
+      scatter += vec3(.022,.019,.016) * max(0.,mu) * shade;
+      return mix(sky,scatter,a * .976);
+    }
+
+    // An unobstructed sun is a disk with smooth radial scatter. There are
+    // no azimuth-dependent rays here; a filtered glint belongs to leaves.
+    vec3 solarGlow(vec3 sky, float dist) {
+      float disk = 1. - smoothstep(.0037, .0057, dist);
+      float halo = .22 * exp(-9.75 * dist) + .36 * exp(-19. * dist);
+      float bloom = 1.45 * exp(-68. * dist);
+      vec3 scatter = sky + vec3(1.,.945,.84) * (halo + bloom);
+      // The short-range corona tends to warm white rather than clipping
+      // the blue and green channels of the clear sky first.
+      float core = .47 * exp(-8.2*dist) + 1.65 * exp(-51.*dist) + .14 * exp(-18.*dist);
+      vec3 corona = mix(sky,vec3(1.035,1.006,.976),min(1.,core));
+      corona += vec3(.12,.13,.14) * max(0.,core-1.);
+      return mix(corona,scatter,smoothstep(.018,.087,dist)) + vec3(1.6,1.51,1.34)*disk;
+    }
+
+    void main() {
+      vec3 d = normalize(vRay);
+      float y = max(.025, d.y);
+      float mu = clamp(dot(d,uSun), -1., 1.);
+      float spark = length(d - uSun);
+      float noise = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(.06711056,.00583715))));
+      vec3 sky = clearSky(d, mu) + vec3(.024,.024,.014)*d.x;
+      sky = mix(sky, vec3(.94,.949,.968), thinClouds(d,y));
+      sky = farBank(sky,d,max(.001,d.y),mu);
+      float overcast = 0.;
+      if (d.y > .019) {
+        vec4 cloud = column(d, y, noise);
+        // Optically thin ice and vapour glow in forward scatter, especially
+        // when the eye adapts to a dark overstorey instead of the bright meadow.
+        float aureole = pow(max(0.,mu),4.);
+        float mist = cloud.a * (.055 + .91*uVapour);
+        float glimmer = smoothstep(.19,.727,cloud.b / max(cloud.a,.0039));
+        vec3 ice = mix(vec3(.573,.596,.688),vec3(.814,.808,.863),glimmer);
+        ice += vec3(.197,.181,.137) * aureole;
+        overcast = mist;
+        sky = mix(sky,ice,mist);
+        sky = mix(sky,solarGlow(sky,spark),1.-.33*mist);
+        float shine = cloud.x / max(.001,cloud.y);
+        vec3 umbra = vec3(.554,.567,.644);
+        vec3 radiance = mix(umbra, vec3(.806,.797,.829), smoothstep(-.05,.936,shine));
+        // Light wraps around the optically thinner shoulders, falling off
+        // continuously into the open air; the core stays cool and shaded.
+        float silver = (1.-cloud.y) * smoothstep(.29,.98,shine);
+        radiance += vec3(.057,.053,.044) * silver;
+        radiance += vec3(.071,.064,.056) * pow(max(0.,mu),19.) * (.55 + .45*shine);
+        radiance -= vec3(.026,.029,.023)*smoothstep(.35,.52,y);
+        float haze = exp(-.072/y);
+        radiance = mix(vec3(.744,.751,.814),radiance, haze);
+        // Long, shallow sightlines through humid valley air soften
+        // the lower bank and merge thin fragments into the blue light.
+        float vapour = uVapour * (1.-smoothstep(.32,.555,y));
+        float transmission = exp2(-3.65*vapour);
+        float alpha = cloud.y * smoothstep(.028,.115,d.y) * mix(.052,1.,smoothstep(.15,.239,y));
+        sky = mix(sky,radiance,alpha*transmission);
+      }
+      float openToSun = smoothstep(.65,.97,mu);
+      float lift = clamp(uCanopy * (.55 + .22*openToSun - .104*uVapour*(1.-openToSun)),0.,.79);
+      vec3 whitePoint = mix(vec3(1.063,1.064,1.072),vec3(.987,1.,1.),uVapour);
+      sky = mix(sky,whitePoint,lift);
+      sky += vec3(.014,.014,.012) * uCanopy*(1.-uVapour)*smoothstep(.20,.45,y);
+      sky += vec3(.063,.054,.042) * uCanopy * (1. - smoothstep(.009,.405,d.y));
+      // Forward scatter above the moist canopy is nearly white;
+      // transverse light retains more of its blue, short wavelengths.
+      float path = uVapour * smoothstep(.04,.21,y) * (1.-.86*overcast);
+      float forward = smoothstep(.55,.88,mu) * (1.-smoothstep(.28,.394,y));
+      sky += path * (vec3(.0,.009,.054)*(1.-smoothstep(.30,.49,y)) +
+                     vec3(.096,.064,.013)*forward);
+      sky += (noise - .5) / 410.;
+      gl_FragColor = vec4(pow(max(vec3(.055),sky + .055) / 1.055, vec3(2.4)), 1.);
+      #include <colorspace_fragment>
+    }
+  `;
+
+  function build(ctx) {
+    const { THREE:T, renderer, scene, camera } = ctx;
+    const sun = (ctx.sunDirection || new T.Vector3(-.44, .69, -.57)).clone().normalize();
+    const wind = new T.Vector2();
+    const field = getCloudPattern(T);
+    const upper = upperBank(T);
+    const caps = renderer.capabilities;
+    const maxTexture = caps.maxTextureSize || 2048;
+    const distant = distantBank(T,maxTexture);
+    const supportsVolume = !!(weather && T.Data3DTexture && caps.isWebGL2);
+    const economy = ctx.mobile || ctx.quality === 'low' || !supportsVolume;
+    let volume = null;
+    if (supportsVolume) {
+      const gl = renderer.getContext();
+      const max = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
+      let shrink = economy ? 2 : 1;
+      while (weather.size / shrink > max && shrink < 8) shrink *= 2;
+      if (weather.size / shrink <= max) volume = medium(T, shrink, false);
+    } else if (weather && caps.maxTextureSize >= 1024 && caps.precision !== 'lowp') {
+      volume = medium(T, maxTexture >= 1544 ? 2 : 4, true);
+    }
+    const veil = cirrus(T,volume);
+    const uniforms = {
+      uCanopy: { value: 0 }, uVapour:{ value:0 }, uSun: { value: sun }, uWind: { value: wind }, uTime: { value: 0 },
+      uPattern: { value: field }, uCirrus: { value: veil }, uDistant: {value:distant}, uUpper:{value:upper}
+    };
+    const cache = volume && renderer.setRenderTarget && T.WebGLRenderTarget
+      ? bankCache(ctx, uniforms, volume, economy) : null;
+    const meter = exposureMeter(ctx,uniforms);
+    const defines = {};
+    if (cache) defines.CACHED_WEATHER = 1;
+    else if (volume) {
+      defines.WEATHER_VOLUME = 1;
+      uniforms.uCloud = {value:volume.texture};
+      if (volume.slices) {
+        defines.SLICED_WEATHER = 1;
+        uniforms.uSlices = {value:volume.slices};
+      }
+      uniforms.uWeatherEye = {value:camera.position.clone()};
+    }
+    if (economy) defines.ECONOMY_SKY = 1;
+    const material = new T.ShaderMaterial({
+      name: 'Daylight through cumulus', vertexShader, fragmentShader, uniforms, defines,
+      side: T.BackSide, depthTest: true, depthWrite: false, depthFunc: T.LessEqualDepth,
+      fog: false, toneMapped: false
+    });
+    const sky = new T.Mesh(new T.BoxGeometry(2,2,2), material);
+    sky.name = 'Late morning | 9.6 km moving weather field';
+    sky.frustumCulled = false;
+    sky.renderOrder = 8999;
+    scene.add(sky);
+
+    // The lens receives the Beer–Lambert integral, not the coverage of the
+    // nearest terrain texel. Five samples approximate the finite solar disk;
+    // no GPU readback or render synchronization is needed.
+    const tangent = new T.Vector3(sun.z,0,-sun.x).normalize();
+    const vertical = tangent.clone().cross(sun).normalize();
+    const rays = [sun];
+    for (const axis of [tangent,vertical]) for (const d of [-.0034,.0034]) {
+      rays.push(sun.clone().addScaledVector(axis,d).normalize());
+    }
+
+    function sample(data,n,stride,x,z,j,offset=0) {
+      const u = x*n-.5, v = z*n-.5;
+      const a = Math.floor(u), b = Math.floor(v), fx = u-a, fz = v-b;
+      const i = (a%n+n)%n, k = (b%n+n)%n;
+      const p = (j*n+k)*n, q = (j*n+(k+1)%n)*n, i1 = (i+1)%n;
+      const d0 = data[(p+i)*stride+offset] * (1-fx) + data[(p+i1)*stride+offset] * fx;
+      const d1 = data[(q+i)*stride+offset] * (1-fx) + data[(q+i1)*stride+offset] * fx;
+      return (d0*(1-fz)+d1*fz)/255;
+    }
+
+    function air(x,z) {
+      return sample(veil.image.data,256,4,x,z,0)-.58;
+    }
+
+    function traceSun(d,t) {
+      const { data, width:n, depth:h } = volume;
+      const pos = camera.position, at = (lower-pos.y)/d.y;
+      const bx = (pos.x-wind.x+d.x*at)/tile, bz = (pos.z-wind.y+d.z*at)/tile;
+      const ax = d.x*thickness/(tile*d.y), az = d.z*thickness/(tile*d.y);
+      const qx = bx + ax*.23, qz = bz + az*.23;
+      const sx = air(qx*3.2+.0015*t,qz*3.2+.0003*t);
+      const sz = air(qx*4.2+.4,qz*4.2-.0017*t);
+      const updraft = air(qx*2.7+.074-.00087*t,qz*2.7+.21+.00031*t);
+      const moisture = air(qx*3.8+.53+.00042*t,qz*3.8+.04+.0012*t);
+      const growth = .69*updraft+.21*sx;
+      const steps = economy ? 18 : 38;
+      const dx = ax + sx*.0065 + Math.sin(t*.033)*.001;
+      const dz = az + sz*.0065 + Math.cos(t*.043)*.001;
+      const extinction = .031*thickness/(steps*d.y) * Math.pow(2,1.63*moisture);
+      let tau = 0;
+      for (let i=0; i<steps; i++) {
+        const f = (i+.5)/steps;
+        if (f>.979) break;
+        const x = bx + sx*.0035 + dx*f;
+        const z = bz + sz*.0035 + dz*f;
+        const y = Math.max(0,Math.min(h-1,(f-growth*f*(1-f))*h-.5));
+        const j = Math.floor(y);
+        const a = sample(data,n,2,x,z,j);
+        const b = sample(data,n,2,x,z,Math.min(j+1,h-1));
+        const amp = a+(b-a)*(y-j);
+        tau += amp*amp;
+        if (extinction*tau>9) return 0;
+      }
+      return Math.pow(2,-extinction*tau);
+    }
+
+    function sunTransmittance() {
+      if (!volume) {
+        const x = (camera.position.x-wind.x)/tile, z = (camera.position.z-wind.y)/tile;
+        return 1 - sample(field.image.data,256,4,x,z,0);
+      }
+      const t = uniforms.uTime.value;
+      let trans = .40*traceSun(sun,t);
+      for (let i=1; i<rays.length; i++) trans += .15*traceSun(rays[i],t);
+      // Attenuate the glint by the same upper sheets as the disk.
+      let high = 0;
+      for (let i=0; i<4; i++) {
+        const d = (2495+110*i-camera.position.y)/sun.y;
+        const x = (camera.position.x-9.1*t+sun.x*d)/20480;
+        const z = (camera.position.z-3.0975*t+sun.z*d)/20480;
+        const c = sample(upper.image.data,512,4,x,z,0,i);
+        high += c*c;
+      }
+      const mist = (1-Math.pow(2,-1.04*high/sun.y))*(.055+.91*uniforms.uVapour.value);
+      return Math.min(1,trans)*(1-.33*mist);
+    }
+
+    function update(dt, t) {
+      const elapsed = Number.isFinite(t) ? t : uniforms.uTime.value + dt;
+      uniforms.uTime.value = elapsed;
+      wind.set(elapsed * 5.2, elapsed * 1.77);
+      uniforms.uCanopy.value = meter(dt,elapsed);
+      if (cache) cache.update(elapsed,wind);
+      if (uniforms.uWeatherEye) uniforms.uWeatherEye.value.set(
+        camera.position.x-wind.x,camera.position.y,camera.position.z-wind.y
+      );
+    }
+    function dispose() {
+      scene.remove(sky);
+      sky.geometry.dispose();
+      material.dispose();
+      veil.dispose();
+      upper.dispose();
+      distant.dispose();
+      if (cache) cache.dispose();
+      if (volume) volume.texture.dispose();
+      if (active === model) active = null;
+    }
+    const model = { ready: Promise.resolve(), update, dispose, sunTransmittance };
+    active = model;
+    return model;
+  }
+
+  window.MeadowSky = {
+    build, getCloudPattern,
+    sunTransmittance: () => active ? active.sunTransmittance() : 1
+  };
+}());

@@ -1,0 +1,1589 @@
+/*
+ * Ближний луг / the upper meadow.
+ *
+ * World coordinates in metres (Y up). The height query evaluates precisely the
+ * same triangle as the rendered mesh. This matters for the feet of each tuft,
+ * tree buttress and walker. The near grid, valley and much coarser landscape
+ * all share a single continuous, nonuniform lattice: no skirt or LOD seams.
+ */
+(function () {
+  'use strict';
+  const floor = Math.floor, min = Math.min, max = Math.max, abs = Math.abs;
+  const sat = x => max(0, min(1, x));
+  const cubic = t => t * t * (3 - 2 * t);
+  const smooth = (a, b, x) => cubic(sat((x - a) / (b - a)));
+  const lerp = (a, b, k) => a + (b - a) * k;
+
+  // Signed lattice values. Seeds are stable across reloads and quality settings.
+  function hash(x, y) {
+    let v = Math.imul(x, 0x7feb352d) ^ Math.imul(y, 0x9e3779b1);
+    v = Math.imul(v ^ (v >>> 16), 0x21f0aaad);
+    v = Math.imul(v ^ (v >>> 15), 0x735a2d97);
+    return (v ^ (v >>> 15)) * 4.656612873077393e-10;
+  }
+  function noise(x, y) {
+    const i = floor(x), j = floor(y);
+    const u = cubic(x-i), v = cubic(y-j);
+    return lerp(lerp(hash(i,j), hash(i+1,j), u), lerp(hash(i,j+1), hash(i+1,j+1), u), v);
+  }
+
+  // Saturated ramp with continuous derivative for the watershed and valley.
+  function shoulder(x, start, end) {
+    if (x <= start) return x;
+    if (x >= end) return (start + end) * 0.5;
+    const t = (x - start) / (end - start);
+    return x - t * t * (end - start) * 0.5;
+  }
+  // C2 falloff; locally elliptical but domain-warped at landscape scale.
+  function mound(x,z,rx,rz) {
+    x /= rx; z /= rz;
+    const r = max(0, 1 - x*x - z*z);
+    return r*r*(0.62 + 0.38*r);
+  }
+  function relief(x, z) {
+    const d = 25-z;
+    const r2 = x*x+d*d;
+    // The grass bank rises toward the right, and folds away into a small combe.
+    const rib = (d < 0 ? shoulder(-d, 70, 260) : -shoulder(d, 147, 319)) * 0.222;
+    let h = rib + 0.066 * Math.sign(x) * shoulder(abs(x),112,275)
+                  * (1-smooth(175,405,d));
+    h += 2.45 * noise(0.0071*x+0.0016*d+33.47, 0.0071*d-0.0016*x+19.61)
+       + 0.75 * noise(0.0097*x-0.0128*d+74.1, 0.0128*x+0.0097*d+3.46)
+       + 0.247 * noise(0.032*x+0.018*d-8.85, 0.032*d-0.018*x+67.18)
+       + 0.069 * noise(0.105*x-0.025*d+16.07, 0.105*d+0.025*x-4.1);
+    h += 5.55 * mound(x-58, d-150, 112,151)
+       - 1.77 * mound(x+96, d-145, 117,131)
+       - 4.33 * mound(x-129,d-88,92,181)
+       - 8.51 * mound(x-208,d-143,101,239);
+    // A convex shoulder at the east copse. Looking west from the shade, this
+    // bank falls away before the far wall; across the valley it reads as the
+    // upper lip of the same descending meadow.
+    h += 6.85*smooth(9,93,x)*smooth(-4,30,z+.61*x-22)
+                 *(1-smooth(31,96,z))*(1-smooth(98,174,x));
+    if(x<0) h -= .116*shoulder(-x,164,293)*smooth(.60,.965,-x/Math.sqrt(r2));
+    // A concealed spur raises the western woodland above the valley floor.
+    const bench=25.9*mound(x+238,d-304+.10*(x+238),188,108)*smooth(-94,17,x+.956*d);
+    if (r2 < 230*230) return h+bench;
+    const r = Math.sqrt(r2);
+    // Interlocking spurs. Roughness increases beyond the mown field; individual
+    // shouldered summits prevent a repeating sinusoidal horizon.
+    const u = x + 37 * noise(0.0026*x+14.9,0.0026*d-1.6)
+                +  9 * noise(0.0113*x+9.1,0.0105*d+1.79);
+    const v = d + 42 * noise(0.0021*x-7.3,0.0021*d+15.2)
+                + 11 * noise(0.0097*x-6.0,0.0097*d-4.9);
+    const lee = u * 0.00094 - v * 0.0011;
+    const run = v * 0.00094 + u * 0.0011;
+    let s = -50
+        +  6.6 * noise(lee*3.1+14.2,run*3.1+9.0)
+        +  2.9 * noise(0.008*u+6.6,0.012*v+29.7)
+        +  1.4 * noise(0.021*u-1.2,0.025*v-15.81)
+        +  0.5 * noise(0.049*u+67.4,0.043*v+0.71);
+    if (v > 0) {
+      // Open ridge on the left, a hidden saddle, and a wooded right escarpment.
+      s += 45.5 * mound(u+321, v-589-0.21*(u+321), 368, 253)
+        -  6 * mound(u+425,v-547,70,94)
+        -  9.5 * mound(x+389,d-543,76,58)
+        -  2.8 * mound(x+373,d-522,100,100)
+        -  21 * mound(u+459, v-590, 191, 320)
+        -  5.9 * mound(u+223,v-640,97,128)
+        -  11 * mound(u+168, v-702, 164, 137)
+        +  30 * mound(u+91, v-825+0.22*u, 355, 331)
+        +   8 * mound(u+42, v-863, 157, 241)
+        +  81 * mound(u-710, v-978-0.12*(u-710), 727, 537)
+        +  9 * mound(u-390, v-778, 327, 387)
+        +  10 * mound(u-930, v-910, 441, 453)
+        +  19 * mound(u-165, v-519, 190, 245)
+        +  7.3 * mound(x-162,d-521,48,97)
+        -  2.85* mound(x-180,d-525,25,97)
+        +  1.72* mound(x-165,d-530,19,66)
+        -  2.45* mound(x-152,d-532,19,88)
+        -  4.65* mound(x-126,d-424,56,81)
+        +  11 * mound(u+740, v-1144, 530, 511);
+    }
+    // Rolling hills continue behind the starting viewpoint and around the west.
+    const flank = max(smooth(0.731,0.962, abs(x)/r), smooth(-0.02,0.43,-d/r));
+    const west=smooth(.68,.872,-x/r);
+    s += (flank*(1.-west)) * (60 + 38 * noise(lee*1.35+15.8,run*1.35-38.4)
+                          + 22 * noise(lee*2.7-7.1,run*2.8+14));
+    const blue = smooth(880,1580,r);
+    s += blue * (-7 + 17 * noise(lee*1.3,run*1.3+42.7)
+                    + 18 * noise(lee*2.7+13.8,run*2.6+7.61)
+                    + 14 * noise(0.00052*u+27.64,0.00044*v+33.29));
+    s += blue * (77 * mound(u-1680,v-1800,1270,876)
+               + 62 * mound(u+2050,v-1750,1390,771)
+               + 8 * mound(u+214,v-2870,1620,682));
+    // The hollow between the main wooded ridges reveals two bluer summits.
+    // These are separate spurs several hundred metres apart, not a backdrop.
+    if(d>621 && d<2292 && x> -114 && x<473){
+      const cross=x+4.4*noise(.008*x-.013*d-13,.011*x+.009*d+4.5);
+      s -= 12.7*mound(cross-97, d-859+.35*(cross-97),132,231);
+      s += 35.5*mound(cross-95,d-1752-.31*(cross-95),116,177)
+         + 26.2*mound(cross-228,d-1902+.09*(cross-228),131,161)
+         + 14.8*mound(cross-224,d-1190+.28*(cross-224),134,162);
+    }
+    s -= 27 * smooth(1460,2900,r);
+    if(x<0){
+      s -= 27*west;
+      s += west*(61*mound(u+700,v-392,352,311)+65*mound(u+1914,v-132,1300,672)
+                  +51*mound(u+1805,v-216,868,1510)*(1-smooth(420,539,v)));
+      s -= 107*smooth(.684,.773,-x/r)*smooth(1310,2660,r);
+      if(x< -1120 && z> -770 && z< -10) {
+        // An old escarpment, split by two notches and weathered across strike.
+        const strike=-z+.224*(x+1560)+3.6*noise(.008*x+25.67,.013*z-8.44);
+        const shelf=14.1*smooth(336,385,strike)*(1-smooth(404,426,strike))
+                   -17.5*smooth(409,435,strike)*(1-smooth(465,508,strike));
+        const breaks=12.4*mound(strike-122,0,39,1)
+                    -3.2*mound(strike-178,0,61,1)
+                    -12.8*mound(strike-263,0,62,1)
+                    +6.7*mound(strike-116,0,35,1)
+                    -5.9*mound(strike-166,0,31,1)
+                    +5.3*mound(strike-220,0,46,1)
+                    -2.6*mound(strike-269,0,33,1)
+                    +2.6*mound(strike-334,0,39,1);
+        s+=(shelf+breaks)*(1-smooth(122,411,abs(x+1550)));
+      }
+    }
+    return bench+lerp(h,s,smooth(230,540,r));
+  }
+  const origin = relief(0,25);
+
+  // Tree lines are described in world units so tree placement and the ground
+  // agree, including at the broken margins of isolated copses.
+  function grove(x,z,rx,rz) {
+    x /= rx; z /= rz;
+    return (1-x*x-z*z) * min(rx,rz) * 0.51;
+  }
+  function growth(x, z) {
+    const shake = 7.3*noise(x*0.056+12.6,z*0.056+20.1)
+              + 3.2*noise(x*0.147-51.2,z*0.147-17.5);
+    let margin = max(-z - 139 + .067*x + 24*noise(x*.011+19.7,z*.008-83.7),
+                      z - 171 + 34*noise(z*.017+9.2,x*.014-47.6),
+                      abs(x) - 235 + 31*noise(z*.014-2.6,x*.009+31.7));
+    margin = max(margin, grove(x-112, z+18+.4*(x-112),23,18),
+                         grove(x-151, z+34,17,13),
+                         grove(x+138, z-33-.22*(x+138),32,24),
+                         grove(x-75, z-89,18,26),
+                         grove(x+177, z+88,27,19));
+    if (margin+shake < -10) return 0;
+    if (z<-300 || z>180 || abs(x)>276) {
+      // Old pasture fingers cut irregular bright notches into the distant woods.
+      const k = 18*noise(.008*x+22.1,.008*z-2.8);
+      const bend = -428-52*smooth(240,377,-x) - 66*smooth(339,421,-x)
+                       +45*mound(x+175,0,72,1)+21*mound(x+85,0,63,1)
+                       -13*mound(x+239,0,83,1);
+      const lip = -592-145*smooth(205,319,-x)+26*smooth(-124,-64,x);
+      const field = min(bend-z, z-lip, x+444, -66-x);
+      const clearing = max(field,
+                   grove(x-153, z+526-.49*(x-153),44,94),
+                   grove(x+690, z-186-.45*(x+690),135,280),
+                   grove(x-519,z-318+.27*(x-519),173,123));
+      margin = min(margin,-clearing+k);
+
+      // Broken, sun-facing pasture fingers on the western flank. The small
+      // intervening hedges remain actual trees down to the valley floor.
+      if(x< -456 && x> -1490 && z> -508 && z< -36){
+        const ridge=max(grove(x+1220,z+256+.16*(x+1220),156,28),
+                        grove(x+784,z+178+.39*(x+784),146,31),
+                        grove(x+693,z+251+.31*(x+693),95,29),
+                        grove(x+645,z+154+.26*(x+645),69,20),
+                        grove(x+622,z+281+.58*(x+622),56,20),
+                        grove(x+601,z+199+.41*(x+601),63,20));
+        const hedges=5.8*noise(.030*x+14.2,.031*z+84.7)
+                     +5.3*noise(.021*x-.014*z+39.1,.017*z+61.0);
+        margin=min(margin,-ridge+hedges);
+      }
+      if (abs(x)>960 || abs(z)>1280) {
+        const a = noise(x*.002+15.7,z*.002-33.8)+.39*noise(x*.006+6,z*.006-3.1);
+        margin = min(margin,(a+0.79)*52);
+      }
+    }
+    return smooth(-8.5,8.5,margin+shake);
+  }
+  // This open saddle is screened after seedling placement so its ragged
+  // edge can change without altering a single tree in the near woodland.
+  function clearing(x,z) {
+    if(z> -381||z< -643||x<55||x>241)return 0;
+    const lip=grove(x-152+.27*(z+496),z+496,38,116);
+    const hedge=6.1*noise(.008*x+22.1,.008*z-2.8)
+               +7.3*noise(x*.056+12.6,z*.056+20.1)
+               +3.2*noise(x*.147-51.2,z*.147-17.5);
+    return smooth(-8.5,8.5,lip-hedge)*smooth(384,402,-z);
+  }
+  function visibleForest(x,z) { return forest(x,z)*(1-clearing(x,z)); }
+
+  function moisture(x,z) {
+    return sat(.49 + .295*noise(.018*x+.006*z+8.31,.018*z-.006*x-6.2)
+              + .245*noise(.051*x-.042*z+5.88,.051*z+.042*x+11.7)
+              + .144*noise(.148*x+.067*z+25.8,.148*z-.067*x+17.6)
+              - .37*mound(x-13,z+83,81,91)
+              + .29*mound(x-56,z+28,76,64));
+  }
+  function worn(x,z) {
+    // Eroded patches are rare, irregular and small. No imposed path or hard edge.
+    const v = .37*noise(x*.066+z*.051-6.3,z*.066-x*.051-18.74)
+             +.63*noise(x*.216-z*.072+13.8,z*.216+x*.072+5.1);
+    return smooth(.29,.83,v);
+  }
+
+  const STEP=2, x0=-288, z0=-480, x1=288, z1=224;
+  const nx=(x1-x0)/STEP+1, nz=(z1-z0)/STEP+1;
+  const H=new Float32Array(nx*nz), F=new Float32Array(nx*nz),
+        W=new Float32Array(nx*nz), B=new Float32Array(nx*nz);
+  for (let j=0, p=0; j<nz; j++) for(let i=0; i<nx; i++,p++){
+    const x=x0+i*STEP, z=z0+j*STEP;
+    H[p]=relief(x,z)-origin;
+    F[p]=growth(x,z);
+    W[p]=moisture(x,z);
+    B[p]=worn(x,z);
+  }
+  function sample(field,x,z) {
+    const a=(x-x0)/STEP,b=(z-z0)/STEP;
+    const i=a|0,j=b|0;
+    const off=j*nx+i, u=a-i, v=b-j;
+    const tr=field[off+1], bl=field[off+nx];
+    return u+v<=1 ? field[off]*(1-u-v)+tr*u+bl*v
+                  : field[off+nx+1]*(u+v-1)+tr*(1-v)+bl*(1-u);
+  }
+  const near = (x,z) => (x>=x0 && x<x1 && z>=z0 && z<z1);
+  let apron = null;
+  function ground(x,z) { return near(x,z)?sample(H,x,z):relief(x,z)-origin; }
+  function height(x,z) {
+    if (near(x,z)) return sample(H,x,z);
+    if (apron) {
+      for (let k=1; k<apron.length; ++k) {
+        const r = apron[k];
+        if (x>=r.x && x<r.xEnd && z>=r.z && z<r.zEnd) return heightOnStrip(r,x,z);
+      }
+    }
+    return relief(x,z)-origin;
+  }
+  function forest(x,z) { return near(x,z)?sample(F,x,z):growth(x,z); }
+  function humidity(x,z) { return near(x,z)?sample(W,x,z):moisture(x,z); }
+  function bare(x,z) { return near(x,z)?sample(B,x,z):worn(x,z); }
+  function isForest(x,z) { return forest(x,z) >= .5; }
+
+
+  // Ground far from a visitor steps out 2, 4, 8, 16, 32, 64 m. The
+  // transition strip has a real extra vertex on each coarse triangle touching
+  // the finer ring. Unlike skirts this never opens a crack against the sky.
+  const NORTH=1, WEST=2, SOUTH=3, EAST=4;
+  function heightOnStrip(r,x,z) {
+    const du=(x-r.x)/r.pitch, dv=(z-r.z)/r.pitch;
+    const i=du|0, j=dv|0, u=du-i, v=dv-j, k=j*r.cols+i;
+    const P=r.elev;
+    const a=P[k], b=P[k+r.cols], c=P[k+1], d=P[k+r.cols+1];
+    let h = u+v<=1 ? a*(1-u-v)+b*v+c*u : b*(1-u)+c*(1-v)+d*(u+v-1);
+    const idx=((r.edge===NORTH || r.edge===SOUTH)?i:j) - r.first;
+    if (idx<0 || idx>=r.count) return h;
+    const m=P[r.mid+idx];
+    if (u+v<=1) {
+      if (j===0 && r.edge===NORTH) return h+min(1-u-v,u)*(2*m-a-c);
+      if (i===0 && r.edge===WEST)  return h+min(1-u-v,v)*(2*m-a-b);
+    } else {
+      if (j===r.rows-2 && r.edge===SOUTH) return h+min(u+v-1,1-u)*(2*m-b-d);
+      if (i===r.cols-2 && r.edge===EAST)  return h+min(u+v-1,1-v)*(2*m-c-d);
+    }
+    return h;
+  }
+
+  function strips() {
+    const result=[];
+    function strip(x,z,xEnd,zEnd,pitch,edge=0,first=0,count=0) {
+      const cols=1+(xEnd-x)/pitch, rows=1+(zEnd-z)/pitch;
+      const mid=cols*rows;
+      result.push({ x,z,xEnd,zEnd,pitch,edge,first,count,cols,rows,mid,
+                    elev:new Float32Array(mid+count) });
+    }
+    strip(x0,z0,x1,z1,STEP);
+    let pad=0, pitch=STEP;
+    for(const to of [208,528,960,1728,4864]) {
+      pitch *= 2;
+      const n=(to-pad)/pitch, w=(x1-x0+2*pad)/pitch, h=(z1-z0+2*pad)/pitch;
+      strip(x0-to,z0-to,x1+to,z0-pad,pitch,SOUTH,n,w);
+      strip(x0-to,z1+pad,x1+to,z1+to,pitch,NORTH,n,w);
+      strip(x0-to,z0-pad,x0-pad,z1+pad,pitch,EAST,0,h);
+      strip(x1+pad,z0-pad,x1+to,z1+pad,pitch,WEST,0,h);
+      pad=to;
+    }
+    return result;
+  }
+
+  function meshStrip(T,r,parent,material) {
+    const {cols, rows, pitch, count, mid, first, edge, elev} = r;
+    const n=mid+count, pos=new Float32Array(n*3);
+    const biome=new Uint8Array(n*4), normal=new Int16Array(n*3);
+    // One byte of biome data each for woodland, humidity, erosion and shadows.
+    function emit(k,x,z) {
+      const h=ground(x,z), f=visibleForest(x,z), wm=humidity(x,z);
+      const j=k*3, t=k*4;
+      pos[j]=x; pos[j+2]=z;
+      elev[k]=h;
+      const r2 = x*x+z*z;
+      // Beyond the last individual trees the same shaded canopy forms a soft,
+      // irregular skyline. It is not the ground used for planting trees.
+      const far = r2>720*720 && f>.015;
+      const crown=far ? f*smooth(720,1130,Math.sqrt(r2))
+                    *(11.2 + 3.2*noise(.073*x,.073*z) + 2.8*noise(.174*x,.174*z)) : 0;
+      pos[j+1]=h+crown;
+      biome[t] = Math.round(f*255);
+      biome[t+1] = Math.round(wm*255);
+      biome[t+2] = r2<650*650 ? Math.round(bare(x,z)*255) : 0;
+      let canopyShadow=0;
+      if(f<.95 && r2>315*315 && r2<1290*1290) {
+        // Approximate penumbrae for the grassy openings beyond the live
+        // PCF map. Test the directional light ray against a coarse treeline.
+        for(let l=7;l<=26;l+=9) {
+          const ax=x-.611*l, az=z-.792*l;
+          const tree=visibleForest(ax,az);
+          if(tree<.2)continue;
+          const obstruction=ground(ax,az)+tree*16-h-.958*l;
+          canopyShadow=max(canopyShadow,smooth(-5,5,obstruction));
+        }
+      }
+      biome[t+3]=Math.round(max(164*f,120*canopyShadow));
+    }
+    for (let j=0,k=0; j<rows; j++) for(let i=0; i<cols; i++,k++) {
+      emit(k, r.x+i*pitch, r.z+j*pitch);
+    }
+    function encode(k,dx,dz) {
+      const inv=32767/Math.sqrt(1+dx*dx+dz*dz);
+      normal[k*3]=Math.round(-dx*inv);
+      normal[k*3+1]=Math.round(inv);
+      normal[k*3+2]=Math.round(-dz*inv);
+    }
+    for (let j=0,k=0; j<rows; j++) for(let i=0; i<cols; i++,k++){
+      const lo=k-(i>0?1:0), hi=k+(i+1<cols?1:0),
+            top=k-(j>0?cols:0), bottom=k+(j+1<rows?cols:0);
+      const dx=(elev[hi]-elev[lo])/((hi-lo)*pitch);
+      const dz=(elev[bottom]-elev[top])*cols/((bottom-top)*pitch);
+      encode(k,dx,dz);
+    }
+    const horizontal=edge===NORTH||edge===SOUTH;
+    for(let i=0; i<count; i++){
+      const t=first+i, k=mid+i;
+      const p=horizontal ? t+(edge===SOUTH?(rows-1)*cols:0)
+                         : t*cols+(edge===EAST?cols-1:0);
+      const q=p+(horizontal?1:cols);
+      emit(k,(pos[p*3]+pos[q*3])*.5,(pos[p*3+2]+pos[q*3+2])*.5);
+      for(let d=0; d<3; d++) normal[k*3+d]=(normal[p*3+d]+normal[q*3+d])/2;
+    }
+    const xyz=new T.BufferAttribute(pos,3);
+    const normals=new T.BufferAttribute(normal,3,true);
+    const environment=r.environment=new T.BufferAttribute(biome,4,true);
+    const axes=r.positions=xyz;
+    // Partition for independent frustum rejection without repeating vertices.
+    const corners=(cols-1)*(rows-1)*6 + count*3;
+    const obj=n>65535 ? new Uint32Array(corners) : new Uint16Array(corners);
+    const indices=new T.BufferAttribute(new obj.constructor(corners),1).setUsage(T.DynamicDrawUsage);
+    const step=64,sub=8;
+    let at=0;
+    for(let iz=0; iz<rows-1; iz+=step) for(let ix=0; ix<cols-1; ix+=step) {
+      const left=max(0,ix), top=max(0,iz), right=min(cols-1,ix+step), bottom=min(rows-1,iz+step);
+      const start=at;
+      let y0=Infinity, y1=-Infinity;
+      const tiles=[];
+      for(let tZ=top;tZ<bottom;tZ+=sub) for(let tX=left;tX<right;tX+=sub) {
+        const aX=min(right,tX+sub),aZ=min(bottom,tZ+sub);
+        const firstIndex=at;
+        for(let j=tZ;j<aZ;j++)for(let i=tX;i<aX;i++){
+          const a=i+j*cols, b=a+cols, c=a+1, d=b+1;
+          const t=(horizontal?i:j)-first;
+          const split = t>=0 && t<count;
+          const m=mid+t;
+          if(split && edge===NORTH && j===0) {
+            obj[at++]=a;obj[at++]=b;obj[at++]=m;
+            obj[at++]=m;obj[at++]=b;obj[at++]=c;
+          } else if(split && edge===WEST && i===0) {
+            obj[at++]=a;obj[at++]=m;obj[at++]=c;
+            obj[at++]=m;obj[at++]=b;obj[at++]=c;
+          } else {
+            obj[at++]=a;obj[at++]=b;obj[at++]=c;
+          }
+          if(split && edge===SOUTH && j===rows-2) {
+            obj[at++]=b;obj[at++]=m;obj[at++]=c;
+            obj[at++]=m;obj[at++]=d;obj[at++]=c;
+          } else if(split && edge===EAST && i===cols-2) {
+            obj[at++]=b;obj[at++]=d;obj[at++]=m;
+            obj[at++]=b;obj[at++]=m;obj[at++]=c;
+          } else {
+            obj[at++]=b;obj[at++]=d;obj[at++]=c;
+          }
+          }
+          const hx=(aX-tX)*pitch*.5,hz=(aZ-tZ)*pitch*.5;
+        const x=r.x+tX*pitch+hx,z=r.z+tZ*pitch+hz;
+        const tl=pos[(tZ*cols+tX)*3+1],tr=pos[(tZ*cols+aX)*3+1];
+        const bl=pos[(aZ*cols+tX)*3+1],br=pos[(aZ*cols+aX)*3+1];
+        const dx=(tr-tl+br-bl)/(hx*4),dz=(bl-tl+br-tr)/(hz*4);
+        let lo=Infinity,hi=-Infinity;
+        for(let id=firstIndex;id<at;id++){
+          const v=obj[id]*3;
+          const y=pos[v+1], a=y-dx*(pos[v]-x)-dz*(pos[v+2]-z);
+          lo=min(lo,a);hi=max(hi,a);
+          y0=min(y0,y);y1=max(y1,y);
+        }
+        tiles.push({x,y:(lo+hi)*.5,z,dx,dz,hx:hx+.04,hz:hz+.04,hy:(hi-lo)*.5+.04,
+                    data:obj.subarray(firstIndex,at)});
+      }
+      const g=new T.BufferGeometry();
+      g.setAttribute('position',axes);
+      g.setAttribute('normal',normals);
+      g.setAttribute('groundClass',environment);
+      g.setIndex(indices);
+      g.setDrawRange(start,at-start);
+      const pad=.04;
+      g.boundingBox=new T.Box3(
+        new T.Vector3(r.x+left*pitch,y0-pad,r.z+top*pitch),
+        new T.Vector3(r.x+right*pitch,y1+pad,r.z+bottom*pitch));
+      g.boundingSphere=g.boundingBox.getBoundingSphere(new T.Sphere());
+      const part=new T.Mesh(g,material);
+      part.name='Field / '+pitch+' m';
+      part.fieldBlock={start,tiles,a:0,b:0};
+      part.receiveShadow=true;
+      part.matrixAutoUpdate=false;
+      parent.add(part);
+    }
+    indices.array.set(obj);
+    if(at!==corners) throw new Error('Unclosed terrain transition');
+  }
+
+  // Test the plane support function of an inclined box, not just its AABB.
+  // Every indexed vertex lies inside this conservative prism, including
+  // junction vertices on coarse strip boundaries.
+  function prismInView(planes,chunk) {
+    for(let i=0;i<6;i++) {
+      const p=planes[i],n=p.normal;
+      const d=n.x*chunk.x+n.y*chunk.y+n.z*chunk.z+p.constant;
+      const radius=abs(n.x+n.y*chunk.dx)*chunk.hx+abs(n.z+n.y*chunk.dz)*chunk.hz
+                   +abs(n.y)*chunk.hy;
+      if(d+radius<0)return false;
+    }
+    return true;
+  }
+  function clipGround(mesh,clip) {
+    const g=mesh.geometry, block=mesh.fieldBlock;
+    if(!clip.intersectsBox(g.boundingBox)) { mesh.visible=false;return; }
+    let mask0=0,mask1=0;
+    const tiles=block.tiles;
+    for(let j=0;j<tiles.length;j++){
+      if(!prismInView(clip.planes,tiles[j]))continue;
+      if(j<32)mask0|=1<<j;else mask1|=1<<(j-32);
+    }
+    mesh.visible=!!(mask0||mask1);
+    if(!mesh.visible || (mask0===block.a&&mask1===block.b))return;
+    block.a=mask0;block.b=mask1;
+    const target=g.index.array;
+    let at=block.start;
+    for(let j=0;j<tiles.length;j++){
+      if(j<32 ? !(mask0&(1<<j)) : !(mask1&(1<<(j-32))))continue;
+      target.set(tiles[j].data,at);
+      at+=tiles[j].data.length;
+    }
+    const count=at-block.start;
+    g.index.addUpdateRange?.(block.start,count);
+    g.index.needsUpdate=true;
+    g.setDrawRange(block.start,count);
+  }
+
+  function addTreeShade(rings, shade) {
+    for(const r of rings) {
+      if(r.pitch>8) continue;
+      const c=r.environment.array, v=r.positions.array;
+      for(let i=0,p=0; i<v.length; i+=3,p+=4) {
+        const x=v[i], z=v[i+2];
+        if(x*x+z*z>570*570) continue;
+        const mask=sat(shade(x,z)||0);
+        c[p+3]=Math.round(max(mask*255,c[p]*.31,c[p+3]*smooth(325,555,Math.sqrt(x*x+z*z))));
+      }
+      r.environment.needsUpdate=true;
+    }
+  }
+
+
+  // A seamless four-channel detail tile. Red: soil moisture, green: clumps,
+  // blue: self-shadowed deciduous tree tops, alpha: a mat of fallen stems.
+  // This is a material, not a photograph of the view or a horizon backdrop.
+  let atlasBytes = null;
+  function groundAtlas() {
+    if (atlasBytes) return atlasBytes;
+    const N=512, mask=N-1;
+    const id=(x,z) => (x&mask)+N*(z&mask);
+    const data=new Uint8Array(N*N*4);
+    let s=0x9bba62;
+    function unit() {
+      s ^= s<<13; s ^= s>>>17; s ^= s<<5;
+      return (s>>>0)*2.3283064365386963e-10;
+    }
+    function tile(x,z,period,seed) {
+      const px=x/period, pz=z/period;
+      const i=px|0, j=pz|0, border=(N/period)-1;
+      const ii=((i+1)&border)+seed, jj=((j+1)&border)+seed;
+      const u=cubic(px-i), v=cubic(pz-j);
+      return lerp(lerp(hash(i+seed,j+seed),hash(ii,j+seed),u),
+                  lerp(hash(i+seed,jj),hash(ii,jj),u),v);
+    }
+    const peaks=new Float32Array(N*N), albedo=new Float32Array(N*N);
+    const straw=new Float32Array(N*N);
+    // Each crown is the envelope of uneven, overlapping boughs. Occlusion is
+    // computed from the surrounding canopy in the direction of the sun.
+    for(let k=0;k<4800;k++) {
+      const x=unit()*N,z=unit()*N,r=3.7+unit()*5.15, base=2.7+unit()*5.9;
+      const tint=.74+.48*unit();
+      for(let j=0;j<7;j++) {
+        const a=unit()*6.2831853;
+        const bx=x+Math.sin(a)*r*.58,bz=z+Math.cos(a)*r*.64;
+        const br=r*(.33+.36*unit()), inv=1/(br*br);
+        const threshold=base+r*(.61+unit()*.51);
+        for(let v=floor(bz-br);v<=bz+br;v++)for(let u=floor(bx-br);u<=bx+br;u++){
+          const dx=bx-u,dz=bz-v,d=1-(dx*dx+dz*dz)*inv;
+          if(d<=0)continue;
+          const p=id(u,v), h=threshold+br*(.34+.67*d)*Math.sqrt(d);
+          if(h>peaks[p]){peaks[p]=h; albedo[p]=tint;}
+        }
+      }
+    }
+    // Cured blades and their fine shadows break the smoothness of the land
+    // between physical clumps. The tile is sampled at two incommensurate scales.
+    for(let k=0;k<6900;k++) {
+      const x=unit()*N, z=unit()*N, angle=unit()*6.2831853;
+      for(let j=0;j<6;j++){
+        const a=angle+(unit()-.5)*2.91, l=3+floor(unit()*10);
+        const tx=x+unit()*4, tz=z+unit()*4;
+        const dx=Math.cos(a), dz=Math.sin(a);
+        const over=(unit()-.28)*.56, under=unit()*.26;
+        for(let m=0;m<l;m++) {
+          const p=tx+dx*m, q=tz+dz*m;
+          straw[id(p,q)]+=over;
+          straw[id(p+1,q+1)]-=under;
+        }
+      }
+    }
+    for(let z=0;z<N;z++) for(let x=0;x<N;x++){
+      const k=id(x,z), stamp=k*4;
+      const low=tile(x,z,64,116), a=tile(x,z,16,5), b=tile(x,z,8,198), c=tile(x,z,2,32);
+      const gradX=(peaks[id(x+1,z)]-peaks[id(x-1,z)])*.35;
+      const gradZ=(peaks[id(x,z+1)]-peaks[id(x,z-1)])*.35;
+      const ndl=sat((.69+.44*gradX+.57*gradZ)/Math.sqrt(1+gradX*gradX+gradZ*gradZ));
+      const blocker=max(0,peaks[id(x-2,z-3)]-peaks[k]-2.47,
+                          peaks[id(x-4,z-6)]-peaks[k]-5.82);
+      const sh=.18+.16*sat((peaks[k]-6)*.09)+ndl*.57/(1+blocker);
+      const fleck=unit()-.5;
+      data[stamp]  =Math.round(255*sat(.5+.309*low+.164*a+.077*b));
+      data[stamp+1]=Math.round(255*sat(.5+.166*a+.162*b+.281*c+.36*fleck));
+      data[stamp+2]=Math.round(255*sat(sh*albedo[k]+.22*fleck+.050*c));
+      data[stamp+3]=Math.round(255*sat(.47+.80*straw[k]+.154*c+.17*fleck));
+    }
+    return atlasBytes=data;
+  }
+
+  // Seed-bearing patches on the exposed shoulder dry out before the small
+  // hollows on either side. The same tint follows both the earth and the
+  // clumps on it. It stays put when the observer walks across the field.
+  const summerColour=`
+    vec3 seasonTint(vec2 p,float humidity) {
+      p+=vec2(3.6,5.1)*(humidity-.5);
+      vec2 ridge=(p-vec2(11.,-56.))/vec2(53.,39.);
+      ridge.y-=.53*ridge.x;
+      float sun=(1.-smoothstep(.15,.93,dot(ridge,ridge)))
+                 *(1.-smoothstep(27.,38.,p.x+.23*(p.y+49.)));
+      vec2 lee=(p-vec2(46.,-26.))/vec2(27.,38.);
+      vec2 low=(p-vec2(-52.,-103.))/vec2(56.,59.);
+      float pocket=(1.-smoothstep(.08,1.05,dot(lee,lee)))
+                  + 1.36*(1.-smoothstep(.08,1.12,dot(low,low)));
+      return vec3(1.)+vec3(.337,.197,.332)*sun-vec3(.219,.2,.207)*pocket;
+    }
+  `;
+
+  // Fine captured ground and stochastic moor grass share the same world UVs.
+  // Exposure and palette are linear. The dry soil poking through a tuft and the
+  // broad sunlit meadow are the same material at different viewing distances.
+  const bodyHeader = summerColour+`
+    varying vec3 vGroundP;
+    varying vec4 vGroundHabitat;
+    uniform sampler2D gWeather;
+    uniform sampler2D gPattern;
+    uniform sampler2D gLeaf;
+    uniform sampler2D gSoil;
+    uniform sampler2D gTuftShade;
+    uniform vec3 gShadeStart;
+    uniform vec2 gSunProject;
+    uniform float gInvSpan;
+    uniform float gClock;
+    uniform float gScans;
+    #ifdef RELIEF_NORMALS
+      varying vec3 vGroundUp;
+      uniform sampler2D gLeafD;
+      uniform sampler2D gSoilD;
+      uniform float gReliefReady;
+      uniform sampler2D gLeafN;
+      uniform sampler2D gSoilN;
+    #endif
+  `;
+  const soilPaint = `
+    #include <color_fragment>
+    vec2 gp=vGroundP.xz;
+    float gd=distance(vGroundP,cameraPosition);
+    float gHorizon=smoothstep(118.,481.,gd);
+    float gClear=1.0-smoothstep(9.0,33.0,gd);
+    float gSoilBlend=0.;
+    vec2 gFineNormal=vec2(0.);
+    vec4 farBands=texture2D(gPattern, gp*(1./407.0)+vec2(.18,.67));
+    vec4 earth=texture2D(gPattern, gp*(1./103.8)-vec2(.303,.432));
+    vec4 tufts=texture2D(gPattern, gp*(1./36.71)+.011*earth.rg);
+    float patchTone=clamp(vGroundHabitat.y+.22*(earth.r-.5)+.28*(tufts.r-.5),0.,1.);
+    float gForest=smoothstep(.04,.96,vGroundHabitat.r+(tufts.g-.5)*.24);
+    float gBare=smoothstep(.1,.77,vGroundHabitat.z+(tufts.r-.5)*.26);
+    // Exposed earth vanishes behind the intervening blades at grazing angles.
+    gBare*=1.-.98*smoothstep(8.,59.,gd);
+    float gUnder=vGroundHabitat.a;
+    vec3 gPale=vec3(.108,.147,.021);
+    vec3 gFresh=vec3(.054,.107,.012);
+    vec3 gColour=mix(gPale,gFresh,patchTone);
+    vec3 gFaint=mix(vec3(.151,.244,.056),vec3(.099,.199,.037),patchTone);
+    // Lower pockets collect cool ambient light, while the sunny crown keeps
+    // the brighter colour of drying stems.
+    float hollow=1.-smoothstep(-35.,-15.,vGroundP.y);
+    gFaint*=vec3(1.)-vec3(.20,.17,.13)*hollow;
+    // The lee end of the long hayfield ripens earlier than its exposed
+    // shoulder. Preserve its light, yellow-green tip in the wooded valley.
+    float hayfield=smoothstep(-462.,-404.,gp.x)*(1.-smoothstep(-91.,-41.,gp.x))
+                   *smoothstep(335.,405.,-gp.y)*(1.-smoothstep(708.,784.,-gp.y));
+    float season=smoothstep(-301.,-147.,gp.x+31.*(farBands.r-.5));
+    vec3 bleach=mix(vec3(.783,.812,.811),vec3(1.386,1.225,1.113),season);
+    gFaint*=mix(vec3(1.),bleach,hayfield);
+    vec2 gap=(gp-vec2(151.,-506.))/vec2(121.,193.);
+    gFaint*=vec3(1.)-vec3(.132,.157,.088)*(1.-smoothstep(.06,.68,dot(gap,gap)));
+    gColour=mix(gColour,gFaint,gHorizon);
+    float grain=dot(tufts.rga-vec3(.50,.50,.47),vec3(.41,.44,.49))
+                  + dot(earth.rg-vec2(.5),vec2(.33,.21));
+    float sweep=texture2D(gPattern,(gp-vec2(1.9,.65)*gClock)*.0123+.13*farBands.r).r;
+    float gWaves=(sweep-.5)*smoothstep(3.,21.,gd)*.14;
+    gColour *= max(.19,1.+mix(grain,.39*(farBands.r-.5),gHorizon)+gWaves);
+    #ifdef SMALL_GROUND
+      float turf=.45+.35*smoothstep(1.5,15.,gd)+.20*smoothstep(14.,42.,gd);
+    #else
+      float turf=.34+.44*smoothstep(2.,20.,gd)+.22*smoothstep(16.,50.,gd);
+    #endif
+    gColour*=turf*seasonTint(gp,vGroundHabitat.y);
+    float leafLitter=clamp(gForest+.26*gUnder+.83*gBare + .38*(earth.g-.5),0.,1.);
+    vec3 gLoam=mix(vec3(.095,.064,.034),vec3(.045,.037,.021),gForest);
+    gLoam*=.75+.43*earth.r+.32*(tufts.g-.5);
+    float gPatch=smoothstep(.16,.84,leafLitter);
+    gColour=mix(gColour,gLoam,gPatch*(1.-gHorizon*.32));
+    if(gd<34.0) {
+      // Trigonometric bases are constants to keep tangent conversion exact.
+      // A and B have unrelated pitches, origins and rotations.
+      mat2 A=mat2(.9171,.3987,-.3987,.9171);
+      mat2 B=mat2(.5891,-.8081,.8081,.5891);
+      vec2 uv0=A*vec2(gp.x,-gp.y)*.6531+vec2(.37,.16);
+      vec2 uv1=B*vec2(gp.x,-gp.y)*.7159+vec2(.74,.59);
+      // Four filtered height slices approximate a short ray through the scan.
+      // Fading the physical excursion, instead of switching to a new texture,
+      // lets embedded grass roots and the soil meet at walking speed.
+      float pLight=1.;
+      gSoilBlend=clamp(.17+.71*gPatch+.46*(tufts.r-.5)+.53*(earth.r-.5),0.,1.);
+      #ifdef RELIEF_NORMALS
+        if(gd<3.75 && gReliefReady>.5) {
+          float strength=1.-smoothstep(1.48,3.75,gd);
+          vec3 toEye=(cameraPosition-vGroundP)/max(gd,.01);
+          vec2 shore=toEye.xz/max(.49,dot(toEye,normalize(vGroundUp)));
+          vec2 ray=vec2(shore.x,-shore.y)*(.025*strength);
+          vec2 rg=A*ray*.6531, rs=B*ray*.7159;
+          float slab=.0775;
+          for(int layer=0;layer<4;layer++){
+            float slice=.15+.145*float(layer);
+            float rayH=slice-.37;
+            float leafH=texture2D(gLeafD,uv0+rg*rayH).r;
+            float soilH=texture2D(gSoilD,uv1+rs*rayH).r;
+            float level=mix(leafH,soilH,gSoilBlend);
+            slab+=.145*smoothstep(slice-.0725,slice+.0725,level);
+          }
+          uv0+=rg*(slab-.37);
+          uv1+=rs*(slab-.37);
+          vec2 incident=vec2(gSunProject.x,-gSunProject.y)*.00345;
+          float ahead=mix(texture2D(gLeafD,uv0+A*incident*.6531).r,
+                          texture2D(gSoilD,uv1+B*incident*.7159).r,gSoilBlend);
+          float occluded=smoothstep(.108,.263,ahead-slab);
+          pLight=1.+strength*((slab-.37)*.86-.43*occluded);
+        }
+      #endif
+      vec3 scan0=texture2D(gLeaf,uv0).rgb;
+      vec3 scan1=texture2D(gSoil,uv1).rgb;
+      vec3 al0=scan0*vec3(1.687,1.941,2.845);
+      vec3 al1=scan1*vec3(1.938,2.144,3.051);
+      // Coloured leaf litter, short ground plants, twigs and mineral soil.
+      float leafOnDirt=smoothstep(.015,.188,scan0.r-scan0.g);
+      float veins=texture2D(gPattern,(B*gp)*.3934).a;
+      vec4 pores=texture2D(gPattern,(A*gp)*1.937+.13*earth.rg);
+      float micro=(pores.g-.5)*.49+(pores.a-.47)*.76;
+      float grit=smoothstep(.72,.93,pores.g+.18*pores.r);
+      vec3 albedo=mix(al0,al1,gSoilBlend);
+      vec3 textureGain=clamp(albedo*albedo,vec3(.12),vec3(2.78));
+      textureGain*=mix(vec3(.83,1.06,.83),vec3(1.24,.86,1.04),leafOnDirt);
+      gColour*=mix(vec3(1.),textureGain,gScans*gClear)*pLight;
+      gColour*=1.+(.53*(veins-.47)+micro)*gClear;
+      gColour+=vec3(.029,.021,.013)*grit*gClear*(.33+.67*gPatch);
+      #ifdef RELIEF_NORMALS
+        vec2 n0=texture2D(gLeafN,uv0).xy*2.-vec2(1.);
+        vec2 n1=texture2D(gSoilN,uv1).xy*2.-vec2(1.079,1.072);
+        gFineNormal=mix(n0*A,n1*B,gSoilBlend)*(gClear*gScans*.93);
+        gFineNormal+=(pores.ag-vec2(.47,.5))*gClear*.18;
+      #endif
+      // The grass is projected along sun rays, not vertically, so its root can
+      // remain lit while a second tuft catches the tip's occlusion.
+      vec2 shadowUV=(gp-gSunProject*vGroundP.y-gShadeStart.xz)*gInvSpan;
+      float edgeDist=max(abs(shadowUV.x),abs(shadowUV.y));
+      float shade=texture2D(gTuftShade,shadowUV+.5).r
+                  *(1.0-smoothstep(.455,.495,edgeDist))
+                  *(1.0-smoothstep(.19,.328,length(gp-cameraPosition.xz)*gInvSpan));
+      gColour*=1.-.39*shade*gClear;
+    }
+    // Projected foliage occlusion persists behind the live shadow frustum;
+    // a lower weight at the viewer leaves high-frequency PCF light shafts.
+    float forestDepth=smoothstep(25.,174.,gd);
+    gColour*=1.-gUnder*(.32+.36*forestDepth);
+    float canopyFade=smoothstep(206.,566.,gd)*gForest;
+    float detail=farBands.b*1.35+.48*earth.b+.31*(farBands.r-.5);
+    vec3 forestColour=mix(vec3(.026,.039,.013),vec3(.005,.017,.024),
+                           smoothstep(410.,1115.,gd));
+    float canopyDensity=.73+.54*smoothstep(.19,.81,farBands.r*.73+earth.g*.27);
+    forestColour*=max(.15,detail)*(.83+.32*patchTone)*canopyDensity;
+    // The north-facing crowns on the high saddle pick up more skylight.
+    float blueSpur=smoothstep(1140.,1510.,-gp.y)
+                  *(1.-smoothstep(281.,596.,abs(gp.x-178.)))
+                  *smoothstep(-52.,-21.,vGroundP.y);
+    forestColour+=vec3(.0027,.009,.048)*blueSpur;
+    gColour=mix(gColour,forestColour,canopyFade);
+    // Thin reclaimed breaks high on the western slope carry low scrub.
+    // They are cooler than the broad, exposed hayfield in the foreground.
+    float brush=smoothstep(478.,640.,-gp.x)*smoothstep(64.,141.,-gp.y)
+               *(1.-smoothstep(442.,510.,-gp.y));
+    gColour=mix(gColour,forestColour,brush*.57*(1.-gForest)*gHorizon);
+    float cloud=texture2D(gWeather,(gp-vec2(5.2,1.77)*gClock)/9600.).r;
+    diffuseColor.rgb=gColour*(1.02-.18*cloud);
+  `;
+
+  function surface(ctx) {
+    const T=ctx.THREE;
+    const small=ctx.quality==='low'||ctx.mobile||(ctx.renderer?.capabilities?.maxTextures||16)<10;
+    const pending=[], owned=[];
+    const aniso=min(small?2:6,ctx.renderer?.capabilities?.getMaxAnisotropy?.()||1);
+    const repeat=(map,label)=>{
+      map.name=label;
+      map.wrapS=map.wrapT=T.RepeatWrapping;
+      map.magFilter=T.LinearFilter;
+      map.minFilter=T.LinearMipmapLinearFilter;
+      map.generateMipmaps=true;
+      map.colorSpace=T.NoColorSpace;
+      map.needsUpdate=true;
+      owned.push(map);
+      return map;
+    };
+    const tile=repeat(new T.DataTexture(groundAtlas(),512,512,T.RGBAFormat),'Canopy / turf');
+    tile.anisotropy=aniso;
+    const black=repeat(new T.DataTexture(new Uint8Array([0,0,0,255]),1,1,T.RGBAFormat),'Neutral shade');
+    const light=ctx.sunDirection||new T.Vector3(-.44,.69,-.57);
+    const assets=window.MeadowTerrainAssets;
+    const uniforms={
+      gWeather:{value:window.MeadowSky?.getCloudPattern?.(T)||black},
+      gPattern:{value:tile},
+      gLeaf:{value:black}, gLeafN:{value:black}, gSoil:{value:black}, gSoilN:{value:black},
+      gLeafD:{value:black},gSoilD:{value:black},gReliefReady:{value:0},
+      gTuftShade:{value:black},
+      gShadeStart:{value:new T.Vector3()},
+      gSunProject:{value:new T.Vector2(light.x/light.y,light.z/light.y)},
+      gInvSpan:{value:0}, gClock:{value:0}, gScans:{value:0}
+    };
+    if(assets && typeof document!=='undefined' && T.TextureLoader) {
+      const loader=new T.TextureLoader();
+      const names={gLeaf:'grass',gSoil:'soil'};
+      if(!small){
+        names.gLeafN='grassNormal'; names.gSoilN='soilNormal';
+        names.gLeafD='grassDepth'; names.gSoilD='soilDepth';
+      }
+      for(const u in names){
+        const src=assets[names[u]];
+        if(!src) continue;
+        pending.push(new Promise(resolve=>{
+          const tex=loader.load(src,()=>{uniforms[u].value=tex;resolve(true);},
+            undefined,()=>resolve(false));
+          repeat(tex,'Ground / '+names[u]).anisotropy=aniso;
+        }));
+      }
+    }
+    const ready=Promise.all(pending).then(ok=>{
+      const required=small?2:4;
+      if(ok.length>=required && ok.slice(0,required).every(Boolean)) uniforms.gScans.value=1;
+      if(ok.length===6 && ok.every(Boolean)) uniforms.gReliefReady.value=1;
+    });
+    const m=new T.MeshLambertMaterial({color:0xffffff,dithering:!small});
+    m.name='Ground / sunlit pasture & humus';
+    m.defines=small ? { SMALL_GROUND:1 } : { RELIEF_NORMALS:1 };
+    m.customProgramCacheKey=()=>small?'pasture-low':'pasture-detail';
+    m.onBeforeCompile=shader=>{
+      Object.assign(shader.uniforms,uniforms);
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`
+        #include <common>
+        attribute vec4 groundClass;
+        #ifdef RELIEF_NORMALS
+          varying vec3 vGroundUp;
+        #endif
+        varying vec4 vGroundHabitat;
+        varying vec3 vGroundP;
+      `).replace('#include <begin_vertex>',`
+        #include <begin_vertex>
+        vGroundHabitat=groundClass;
+        vGroundP=position;
+        #ifdef RELIEF_NORMALS
+          vGroundUp=normal;
+        #endif
+      `);
+      shader.fragmentShader=shader.fragmentShader
+        .replace('#include <common>','#include <common>\n'+bodyHeader)
+        .replace('#include <color_fragment>',soilPaint)
+        .replace('#include <normal_fragment_maps>',`
+          #include <normal_fragment_maps>
+          #ifdef RELIEF_NORMALS
+            vec3 alongGround=vec3(gFineNormal.x,0.,-gFineNormal.y);
+            normal=normalize(normal+mat3(viewMatrix)*alongGround);
+          #endif
+        `);
+    };
+    function update(t) {
+      uniforms.gClock.value=t;
+      const st=ctx.grassOcclusion;
+      if(st?.texture && st.origin && st.span>0) {
+        uniforms.gTuftShade.value=st.texture;
+        uniforms.gShadeStart.value=st.origin;
+        uniforms.gInvSpan.value=1/st.span;
+      } else {
+        uniforms.gTuftShade.value=black;
+        uniforms.gInvSpan.value=0;
+      }
+    }
+    function dispose(){
+      m.dispose();
+      for(const tex of owned) tex.dispose();
+    }
+    return {material:m,uniforms,ready,update,dispose};
+  }
+
+  // A low-angle sward beyond the last close grass. Each tiny cluster is a
+  // cutout made from bent strokes rather than a solid alpha ramp. It persists
+  // at one spot in the meadow as the close, individually rooted plants fade.
+  function makeFringeTexture(T) {
+    const cw=128, ch=64, w=cw*8, h=ch*4;
+    const pixels=new Uint8Array(w*h*4);
+    let s=0x5bb4f129;
+    function R() {
+      s=(Math.imul(s,1664525)+1013904223)|0;
+      return (s>>>0)*2.3283064365386963e-10;
+    }
+    for(let card=0;card<32;card++) {
+      const px=(card%8)*cw, py=(card>>3)*ch;
+      const wind=R()*13-6;
+      const bouquet=R();
+      function mark(x,y,r,light,gold,hue) {
+        const j=floor(y);
+        if(j<2||j>=ch-2)return;
+        for(let i=max(3,floor(x-r));i<=min(cw-4,floor(x+r));i++) {
+          const k=4*((j+py)*w+i+px);
+          pixels[k]=min(255,60*light);
+          pixels[k+1]=gold;
+          pixels[k+2]=hue;
+          pixels[k+3]=255;
+        }
+      }
+      const dry=R()<.33;
+      const count=5+floor(4*R());
+      for(let bunch=0;bunch<count;bunch++) {
+        const root=9+(cw-18)*(bunch+.35*R()+.27)/count+(R()-.5)*8;
+        const height=26+22*R(), tilt=wind+(R()-.5)*16;
+        const value=.46+.97*R(), hue=20+208*R();
+        const n=9+floor(12*R());
+        for(let i=0;i<n;++i) {
+          const base=root+(R()-.5)*13;
+          const fall=R();
+          const tall=height*(.45+.63*R())*(1.-.24*fall);
+          const lean=tilt+(R()-.5)*36*fall;
+          const sweep=(R()-.5)*19;
+          const radius=.5+1.6*R();
+          const strength=value*(.48+1.13*R())*(R()<.07?2.16:1.);
+          const straw=(dry?29:9)*R();
+          for(let j=0;j<=tall;j++) {
+            const t=j/tall;
+            const x=base+lean*t+sweep*(t-t*t);
+            mark(x,j+2,radius*(1.-t*t),strength*(.64+.58*t),straw,hue);
+          }
+        }
+        // Stray flowering stalks and narrow seed heads catching light.
+        if(R()<.72) {
+          const tall=min(ch-9,height*(1.+.33*R()));
+          const x=root+tilt;
+          for(let j=0;j<tall;j++) mark(root+tilt*j/tall,j+2,.45,1.08,26,95);
+          if(bouquet>.76 && R()<.67) {
+            for(let j=-1;j<3;j++)mark(x,tall+j+2,2.1-.27*j*j,2.8,218,122);
+          } else {
+            const length=3+floor(7*R());
+            for(let j=1;j<=length;j++)mark(x-tilt*j/tall,tall+3-j,.93+R()*.7,1.7+R(),43,136);
+          }
+        }
+      }
+    }
+    const tex=new T.DataTexture(pixels,w,h,T.RGBAFormat);
+    tex.name='Pasture / distant seed heads';
+    tex.minFilter=T.LinearMipmapLinearFilter; tex.magFilter=T.LinearFilter;
+    tex.generateMipmaps=true; tex.needsUpdate=true;
+    return tex;
+  }
+
+  const fringeVertex=summerColour+`
+    #include <common>
+    #include <fog_pars_vertex>
+    uniform float gClock;
+    uniform vec3 gLight;
+    uniform vec4 gBand;
+    attribute vec4 shoot;
+    attribute vec4 blade;
+    attribute vec4 tone;
+    varying vec2 vCellUV;
+    varying vec3 vTurf;
+    varying vec2 vSlope;
+    varying float vRise;
+    void main() {
+      vec3 eye=cameraPosition-shoot.xyz;
+      float d=length(eye);
+      // The per-clump smoothstep below is staggered across a *linear*
+      // envelope, avoiding synchronised mid-band growth and recession.
+      float energy=min(clamp((d-gBand.x)/(gBand.y-gBand.x),0.,1.),
+                       clamp((gBand.w-d)/(gBand.w-gBand.z),0.,1.));
+      if(energy<.015) {
+        gl_Position=vec4(-2.,-2.,0.,1.);
+        return;
+      }
+      // The line across the root follows the real slope, not a level plane.
+      vec2 side=vec2(eye.z,-eye.x)/max(.1,length(eye.xz));
+      vec2 spread=side*blade.z*position.x;
+      vec2 xz=shoot.xz;
+      float gust=.50+.26*sin(.43*xz.x+.145*xz.y-1.08*gClock)
+                   +.17*sin(.15*xz.x-.074*xz.y-.48*gClock)
+                   +.10*sin(.84*xz.x+.41*xz.y-1.95*gClock);
+      vec2 tip=vec2(1.,.34)*gust*.075*position.y;
+      float factor=smoothstep(.49*tone.b,.49*tone.b+.51,energy);
+      float h=shoot.y+dot(spread,blade.xy)-.026+position.y*shoot.w*factor;
+      vec4 mvPosition=modelViewMatrix*vec4(shoot.x+spread.x+tip.x,h,shoot.z+spread.y+tip.y,1.);
+      gl_Position=projectionMatrix*mvPosition;
+      #include <fog_vertex>
+      float variant=floor(31.99*blade.w);
+      vec2 uv=vec2(position.x+.5,position.y);
+      if(tone.b<.5)uv.x=1.-uv.x;
+      vCellUV=(vec2(mod(variant,8.),floor(variant/8.))+uv)*vec2(.125,.25);
+      vSlope=xz;
+      vRise=factor;
+      float lambert=max(.0,dot(gLight,normalize(vec3(-blade.x,1.,-blade.y))));
+      float light=(.54+.77*lambert)*(.781+.434*tone.g)*(1.-.79*tone.a);
+      vTurf=mix(vec3(.098,.143,.024),vec3(.043,.089,.009),tone.r)*light*seasonTint(xz,tone.r);
+    }
+  `;
+  const fringeFragment=`
+    #include <common>
+    #include <fog_pars_fragment>
+    uniform sampler2D gWeather;
+    uniform sampler2D strokes;
+    uniform float gClock;
+    varying vec2 vCellUV;
+    varying vec3 vTurf;
+    varying vec2 vSlope;
+    varying float vRise;
+    void main() {
+      vec4 p=texture2D(strokes,vCellUV);
+      if(p.a<.275+.50*(1.-vRise))discard;
+      vec3 traits=p.rgb/p.a;
+      float sun=texture2D(gWeather,(vSlope-vec2(5.2,1.77)*gClock)/9600.).r;
+      float edge=smoothstep(.285,.749,p.a);
+      float sheen=mix(.916,.153+traits.r*3.20,.71+.29*edge);
+      float warm=traits.b-.5;
+      vec3 colour=vTurf*vec3(1.+warm*.52,1.,1.-warm*.36);
+      colour+=vec3(.24,.119,.003)*traits.g*(.22+.78*smoothstep(.14,.55,traits.g));
+      gl_FragColor=vec4(colour*sheen*(1.02-.18*sun),1.);
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+      #include <fog_fragment>
+    }
+  `;
+
+  function fringe(ctx,land) {
+    const T=ctx.THREE, small=ctx.quality==='low'||ctx.mobile;
+    const strokes=makeFringeTexture(T);
+    strokes.anisotropy=min(3,ctx.renderer?.capabilities?.getMaxAnisotropy?.()||1);
+    const group=new T.Group();
+    group.name='Bent seed heads / outer pasture';
+    const mat=new T.ShaderMaterial({
+      name:'Distant meadow / backlit clumps',
+      uniforms:{
+        ...T.UniformsUtils.clone(T.UniformsLib.fog),
+        strokes:{value:strokes},
+        gClock:land.uniforms.gClock, gWeather:land.uniforms.gWeather,
+        gBand:{value:small?new T.Vector4(28,48,141,175):new T.Vector4(40,70,181,223)},
+        gLight:{value:ctx.sunDirection||new T.Vector3(-.44,.69,-.57).normalize()}
+      },
+      vertexShader:fringeVertex,fragmentShader:fringeFragment,
+      fog:true, side:T.DoubleSide
+    });
+    const blocks=[], n=48, span=80;
+    const step=span/n;
+    const qa=new T.Float32BufferAttribute([-.5,0,0,.5,0,0,.5,1,0,-.5,1,0],3);
+    const qi=new T.Uint16BufferAttribute([0,1,2,2,3,0],1);
+    // A jittered, stable field in compact culling groups. Far-frustum clumps
+    // cost no rasterisation even while looking back across the whole valley.
+    for(let j=-3;j<3;j++)for(let i=-4;i<4;i++) {
+      const X=i*span, Z=j*span;
+      const origins=new Float32Array(4*n*n), blades=new Float32Array(4*n*n);
+      const pigments=new Uint8Array(4*n*n);
+      let count=0,yMin=Infinity,yMax=-Infinity;
+      for(let v=0;v<n;v++)for(let u=0;u<n;u++) {
+        const a=i*n+u,b=j*n+v;
+        if(small&&hash(a-719,b-628)<.09)continue;
+        const x=X+step*(u+.5+.66*hash(a+571,b-628));
+        const z=Z+step*(v+.5+.66*hash(a+251,b+819));
+        if(!near(x,z))continue;
+        const f=forest(x,z);
+        if(f>.57+.23*hash(a+977,b+263))continue;
+        const r=count*4, y=height(x,z), wet=humidity(x,z);
+        const vigor=sat(.36+.24*wet+.44*hash(a+720,b-529));
+        yMin=min(yMin,y); yMax=max(yMax,y);
+        origins[r]=x;origins[r+1]=y;origins[r+2]=z;
+        origins[r+3]=.277+.372*vigor+.052*smooth(.82,.98,vigor);
+        blades[r]=(height(x+.65,z)-height(x-.65,z))/1.3;
+        blades[r+1]=(height(x,z+.65)-height(x,z-.65))/1.3;
+        blades[r+2]=(small?1.74:1.31)+.39*hash(a-481,b-791);
+        blades[r+3]=.5+.5*hash(a-247,b-523);
+        pigments[r]=Math.round(255*wet);
+        pigments[r+1]=Math.round(127.5+127.5*hash(a-202,b+221));
+        pigments[r+2]=Math.round(127.5+127.5*hash(a+49,b+317));
+        pigments[r+3]=Math.round(141*f);
+        count++;
+      }
+      if(!count)continue;
+      const g=new T.InstancedBufferGeometry();
+      g.setAttribute('position',qa);g.setIndex(qi);
+      const shoot=new T.InstancedBufferAttribute(origins.slice(0,4*count),4);
+      const tint=new T.InstancedBufferAttribute(pigments.slice(0,4*count),4,true);
+      g.setAttribute('shoot',shoot);
+      g.setAttribute('blade',new T.InstancedBufferAttribute(blades.slice(0,4*count),4));
+      g.setAttribute('tone',tint);
+      g.instanceCount=count;
+      g.boundingBox=new T.Box3(new T.Vector3(X-3,yMin-3,Z-3),
+                              new T.Vector3(X+span+3,yMax+3,Z+span+3));
+      g.boundingSphere=g.boundingBox.getBoundingSphere(new T.Sphere());
+      const mesh=new T.Mesh(g,mat);
+      mesh.name='Sward / '+i+','+j;
+      mesh.matrixAutoUpdate=false;
+      group.add(mesh);
+      // Bound the swept silhouette, including root tilt and the strongest
+      // animated gust. At grazing views a level box includes whole fields that
+      // are actually below the lens.
+      const cx=X+span*.5,cz=Z+span*.5;
+      const dx=(height(X+span,cz)-height(X,cz))/span;
+      const dz=(height(cx,Z+span)-height(cx,Z))/span;
+      let lo=Infinity,hi=-Infinity;
+      for(let f=0;f<count*4;f+=4) {
+        const y=origins[f+1]-dx*(origins[f]-cx)-dz*(origins[f+2]-cz);
+        const u=blades[f]-dx,v=blades[f+1]-dz;
+        const pad=blades[f+2]*.5*Math.sqrt(u*u+v*v)+abs(dx+.34*dz)*.09+.04;
+        lo=min(lo,y-pad);hi=max(hi,y+origins[f+3]+pad);
+      }
+      const prism={x:cx,z:cz,y:(lo+hi)*.5,hx:span*.5+3,hz:span*.5+3,
+                   hy:(hi-lo)*.5,dx,dz};
+      blocks.push({mesh,shoot,tint,x:cx,z:cz,prism});
+    }
+    ctx.scene.add(group);
+    let lit=false;
+    const radius=mat.uniforms.gBand.value.w+span*.71+2;
+    function update(frustum) {
+      if(!ctx.camera)return;
+      const eye=ctx.camera.position;
+      const relight=!lit&&typeof ctx.treeShade==='function';
+      for(const{mesh,shoot,tint,x,z,prism} of blocks) {
+        const dx=eye.x-x,dz=eye.z-z;
+        mesh.visible=dx*dx+dz*dz<radius*radius &&
+                    (!frustum||prismInView(frustum.planes,prism));
+        if(!relight)continue;
+        const p=shoot.array,c=tint.array;
+        for(let j=0;j<p.length;j+=4)
+          c[j+3]=Math.round(255*sat(ctx.treeShade(p[j],p[j+2])||0));
+        tint.needsUpdate=true;
+      }
+      if(relight)lit=true;
+    }
+    function dispose(){
+      ctx.scene.remove(group);
+      for(const {mesh} of blocks)mesh.geometry.dispose();
+      strokes.dispose(); mat.dispose();
+    }
+    return {update,dispose};
+  }
+
+  // Debris drawn only within a few steps of the eye. Everything is anchored
+  // with the exact same triangle query as the walker. A cell can be discarded,
+  // revisited in the opposite direction and reconstructed identically.
+  function driftMaterials(ctx,land) {
+    const {THREE:T}=ctx;
+    const sunlit=new T.MeshLambertMaterial({
+      vertexColors:true,side:T.DoubleSide,dithering:ctx.quality==='high'
+    });
+    sunlit.name='Fine litter / blade veins, bark grain, broken stone';
+    sunlit.customProgramCacheKey=()=>'soil-litter-2';
+    sunlit.onBeforeCompile=shader=>{
+      Object.assign(shader.uniforms,land.uniforms);
+      shader.vertexShader=shader.vertexShader
+        .replace('#include <common>',`
+          #include <common>
+          attribute vec4 litter;
+          varying vec4 vScuff;
+          varying vec3 vCrumb;
+        `).replace('#include <begin_vertex>',`
+          #include <begin_vertex>
+          vScuff=litter;
+          vCrumb=position;
+          float burial=smoothstep(3.84,5.92,distance(cameraPosition,position));
+          transformed.y-=burial*.085;
+        `);
+      shader.fragmentShader=shader.fragmentShader
+        .replace('#include <common>',`
+          #include <common>
+          varying vec4 vScuff;
+          varying vec3 vCrumb;
+          uniform sampler2D gWeather;
+          uniform sampler2D gPattern;
+          uniform sampler2D gTuftShade;
+          uniform vec3 gShadeStart;
+          uniform vec2 gSunProject;
+          uniform float gInvSpan;
+          uniform float gClock;
+        `).replace('#include <color_fragment>',`
+          #include <color_fragment>
+          vec2 pos=vCrumb.xz;
+          vec4 mottles=texture2D(gPattern,pos*.952+vScuff.w);
+          vec3 flecks=texture2D(gPattern,pos*.246-vScuff.w).rgb;
+          float grain=(mottles.g-.5)*.51+(flecks.r-.5)*.53+(mottles.a-.5)*.38;
+          float phase=vScuff.w*4.8;
+          float nearVein=1.-smoothstep(.59,1.72,distance(vCrumb,cameraPosition));
+          if(vScuff.z<.5) {
+            // Alternating curved veins and a pale, folded midrib.
+            float side=abs(vScuff.x), t=vScuff.y;
+            float lateral=t*7.7-side*(.91+.5*t)-side*side*.17+phase;
+            float rib=abs(fract(lateral)-.5);
+            float highlight=(1.-smoothstep(.009,.051,side))*.55
+                           +(1.-smoothstep(.02,.076,rib))*(1.-side)*.46;
+            float dryEdge=smoothstep(.72,.99,side);
+            float speck=smoothstep(.47,.85,mottles.r+.19*mottles.g);
+            diffuseColor.rgb*=1.+grain+highlight*nearVein*.78+dryEdge*.12;
+            diffuseColor.rgb*=mix(vec3(1.),vec3(.56,.38,.26),speck);
+            if(side>.61 && mottles.r+flecks.r*.23>.895)discard;
+          } else if(vScuff.z<1.5) {
+            vec2 seam=vec2(vScuff.x*.175,vScuff.y*.031);
+            float bark=texture2D(gPattern,seam+phase).g;
+            diffuseColor.rgb*=.81+grain+.48*bark;
+          } else {
+            diffuseColor.rgb*=1.+grain*1.14;
+            diffuseColor.rgb+=vec3(.028,.024,.021)*smoothstep(.71,.96,mottles.g)*nearVein;
+          }
+          vec2 gUV=(pos-gSunProject*vCrumb.y-gShadeStart.xz)*gInvSpan;
+          float gEdge=max(abs(gUV.x),abs(gUV.y));
+          float occlusion=texture2D(gTuftShade,gUV+.5).r
+                        *(1.-smoothstep(.455,.495,gEdge))
+                        *(1.-smoothstep(.19,.328,length(pos-cameraPosition.xz)*gInvSpan));
+          float overcast=texture2D(gWeather,(pos-vec2(5.2,1.77)*gClock)/9600.).r;
+          diffuseColor.rgb*=(1.-.39*occlusion)*(1.02-.18*overcast);
+        `);
+    };
+
+    // Soft, small contact shadows below the sun shadow map's texel size.
+    const soft=new T.MeshBasicMaterial({
+      color:0x0b0907,transparent:true,opacity:.64,depthWrite:false,
+      side:T.DoubleSide, polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1
+    });
+    soft.name='Fine litter / soil contact';
+    soft.forceSinglePass=true;
+    soft.customProgramCacheKey=()=>'soil-blot-1';
+    soft.onBeforeCompile=shader=>{
+      shader.vertexShader=shader.vertexShader
+        .replace('#include <common>',`
+          #include <common>
+          varying vec3 vImprint;
+        `).replace('#include <begin_vertex>',`
+          #include <begin_vertex>
+          vImprint=vec3(uv, 1.-smoothstep(3.55,5.14,distance(position,cameraPosition)));
+        `);
+      shader.fragmentShader=shader.fragmentShader
+        .replace('#include <common>',`
+          #include <common>
+          varying vec3 vImprint;
+        `).replace('#include <color_fragment>',`
+          #include <color_fragment>
+          float contact=max(0.,1.0-dot(vImprint.xy,vImprint.xy));
+          diffuseColor.a*=contact*contact*vImprint.z;
+        `);
+    };
+    return {sunlit,soft};
+  }
+
+  const litterSize=3.1;
+  // Geometry memory is bounded by the active cell ring and its small warm
+  // cache. New plots overwrite invisible buffers; they do not allocate another
+  // lit mesh and another contact mesh every few steps.
+  function driftBuffer(T,small,n,materials) {
+    const g=new T.BufferGeometry(), h=new T.BufferGeometry();
+    const capacity=n*(small?25:61);
+    const dynamic=(array,size,normalized=false)=>
+      new T.BufferAttribute(array,size,normalized).setUsage(T.DynamicDrawUsage);
+    g.setAttribute('position',dynamic(new Float32Array(3*capacity),3));
+    g.setAttribute('normal',dynamic(new Float32Array(3*capacity),3));
+    g.setAttribute('color',dynamic(new Uint16Array(3*capacity),3,true));
+    g.setAttribute('litter',dynamic(new Float32Array(4*capacity),4));
+    g.setIndex(dynamic(new Uint16Array(n*(small?84:222)),1));
+    const uv=new Int8Array(n*8),indices=new Uint16Array(n*6);
+    for(let i=0;i<n;++i) {
+      const row=i*4;
+      uv.set([-1,-1,1,-1,-1,1,1,1],i*8);
+      indices.set([row,row+2,row+1,row+1,row+2,row+3],i*6);
+    }
+    h.setAttribute('position',dynamic(new Float32Array(n*12),3));
+    h.setAttribute('uv',new T.BufferAttribute(uv,2));
+    h.setIndex(new T.BufferAttribute(indices,1));
+    g.boundingSphere=h.boundingSphere=new T.Sphere();
+    g.boundingBox=h.boundingBox=new T.Box3();
+    const solid=new T.Mesh(g,materials.sunlit);
+    solid.name='Loose twigs / turned leaves';
+    solid.receiveShadow=true; solid.matrixAutoUpdate=false;
+    const shade=new T.Mesh(h,materials.soft);
+    shade.name='Soil penumbra';shade.matrixAutoUpdate=false;
+    return {solid,shade};
+  }
+
+  function windfallNormals(p,i,N,vertices,indices){
+    N.fill(0,0,vertices*3);
+    for(let j=0;j<indices;j+=3) {
+      const a=i[j]*3,b=i[j+1]*3,c=i[j+2]*3;
+      const ux=p[b]-p[a], uy=p[b+1]-p[a+1], uz=p[b+2]-p[a+2];
+      const vx=p[c]-p[a], vy=p[c+1]-p[a+1], vz=p[c+2]-p[a+2];
+      const x=uy*vz-uz*vy,y=uz*vx-ux*vz,z=ux*vy-uy*vx;
+      N[a]+=x;N[a+1]+=y;N[a+2]+=z;
+      N[b]+=x;N[b+1]+=y;N[b+2]+=z;
+      N[c]+=x;N[c+1]+=y;N[c+2]+=z;
+    }
+    for(let k=0;k<vertices*3;k+=3) {
+      const x=N[k],y=N[k+1],z=N[k+2];
+      const inv=1/Math.sqrt(x*x+y*y+z*z+1e-22);
+      N[k]=x*inv;N[k+1]=y*inv;N[k+2]=z*inv;
+    }
+  }
+
+  function dirtyPrefix(attribute,used){
+    attribute.clearUpdateRanges?.();
+    if(used>0)attribute.addUpdateRange?.(0,used);
+    attribute.needsUpdate=true;
+  }
+
+  function driftCell(ctx,ix,iz,materials,reuse) {
+    const T=ctx.THREE, small=ctx.quality==='low'||ctx.mobile;
+    const plot=(hash(ix+5201,iz-3357)*2147483647)|0;
+    let seed=plot;
+    function R(){
+      seed=(Math.imul(seed,1664525)+1013904223)|0;
+      return (seed>>>0)*2.3283064365386963e-10;
+    }
+    const n=small?57:122;
+    const cell=reuse||driftBuffer(T,small,n,materials);
+    const g=cell.solid.geometry,h=cell.shade.geometry;
+    const a=g.attributes;
+    const p=a.position.array, c=a.color.array, t=a.litter.array;
+    const i=g.index.array,ao=h.attributes.position.array;
+    let vertices=0,indices=0,shadows=0;
+    function face(a,b,c,d,e,f,g,h,j) {
+      i[indices++]=a;i[indices++]=b;i[indices++]=c;
+      if(d!==undefined) {
+        i[indices++]=d;i[indices++]=e;i[indices++]=f;
+        if(g!==undefined){i[indices++]=g;i[indices++]=h;i[indices++]=j;}
+      }
+    }
+    const rgb=new T.Color();
+    let x,z,co,si,tone,kind,salt;
+    const pt=(a,b,h,s,u,v)=>{
+      const X=x+a*co-b*si, Z=z+a*si+b*co;
+      const n=vertices++,b3=3*n,b4=4*n;
+      p[b3]=X;p[b3+1]=height(X,Z)+h;p[b3+2]=Z;
+      t[b4]=u;t[b4+1]=v;t[b4+2]=kind;t[b4+3]=salt;
+      const gain=65535*tone*s;
+      c[b3]=min(65535,rgb.r*gain);c[b3+1]=min(65535,rgb.g*gain);c[b3+2]=min(65535,rgb.b*gain);
+      return n;
+    };
+    function imprint(xr,zr,bias) {
+      for(let j=0;j<4;j++) {
+        const u=(j&1)?1:-1, v=(j&2)?1:-1;
+        const a=u*xr,b=v*zr+bias;
+        const X=x+a*co-b*si+.003, Z=z+a*si+b*co+.004;
+        ao[shadows++]=X;ao[shadows++]=height(X,Z)+.00085;ao[shadows++]=Z;
+      }
+    }
+    function leaf() {
+      // Young beech, curled russet oak and slender willow leaves.
+      const oak=R()<.31,narrow=!oak&&R()<.36;
+      const length=(.042+.076*R())*(narrow?1.13:1);
+      const radius=length*(narrow?.095:oak?.242:.219)*(.76+.56*R());
+      const curl=length*(.019+.127*R());
+      const skew=(R()-.5)*radius*.85;
+      const split=R()<.21?floor(1+R()*5):-1;
+      const tilt=(R()-.5)*.003;
+      const fading=.78+.38*R();
+      rgb.setHex([0x775235,0x673c21,0x80562e,0x745d32,0x62452a,
+                  0x7b5c29,0x52402a,0x6b5027,0x505825,0x4c5520][floor(R()*10)]);
+      const n=small?6:oak?18:13;
+      let first=-1;
+      for(let j=0;j<=n;j++) {
+        const u=j/n;
+        const arch=Math.sin(Math.PI*u);
+        const b=length*(u-.48), center=skew*arch;
+        const lobes=oak ? .93+.12*Math.sin(29*u+salt)-.17*Math.pow(Math.sin(17.2*u),4) : 1;
+        const width=radius*(.018+Math.pow(arch,.72))*(.82+.42*u)*lobes;
+        const base=.0008+curl*(u*u*u+.26*(1.-u)*(1.-u));
+        const rim=.0013+.42*curl*(.4+arch*.6);
+        const l=center-width*(.9+.16*R())*(j===split?.65:1);
+        const r=center+width*(.88+.20*R());
+        const here=pt(l,b,base+rim+tilt,1.01*fading,-1,u);
+        pt(center,b,base,.86,0,u);
+        pt(r,b,base+rim-tilt,.98/fading,1,u);
+        if(first!==-1)for(let k=0;k<2;k++) {
+          face(first+k,here+k,first+k+1,first+k+1,here+k,here+k+1);
+        }
+        first=here;
+      }
+      // A broken petiole. The dark lower edge cups the ground.
+      const b=-length*.48;
+      const stem=pt(-.001,b-.013,.0017,.63,-.03,-.12);
+      pt(.001,b-.013,.0017,.63,.03,-.12);
+      pt(-.001,b+.012,.0014+curl*.2,.75,-.03,.12);
+      pt(.001,b+.012,.0014+curl*.2,.75,.03,.12);
+      face(stem,stem+2,stem+1,stem+1,stem+2,stem+3);
+      imprint(radius*1.52+.006,length*.65,0);
+    }
+    function twig(){
+      const length=.059+.226*R(),thick=.0017+.005*R();
+      const sway=length*(R()-.5)*.19;
+      const up=length*R()*.037;
+      const n=small?4:5;
+      rgb.setHex([0x64513c,0x857663,0x5c4d37,0x65523b,0x493321][floor(R()*5)]);
+      const phase=R()*.7;
+      function tube(len,r,side,offset,drift,h0,lift) {
+        let start=0;
+        for(let v=0;v<=3;v++) {
+          const u=v/3,b=offset+len*u;
+          const a=side+drift*u+.0025*Math.sin(5.3*u);
+          const center=h0+lift*u;
+          const size=r*(1.-.42*u)*(.9+.21*R());
+          const row=vertices;
+          for(let k=0;k<n;k++) {
+            const angle=phase+k*Math.PI*2/n;
+            const y=Math.sin(angle);
+            pt(a+Math.cos(angle)*size,b,center+y*size,.74+y*.19+.22*R(),k/n,u);
+          }
+          if(v>0)for(let k=0;k<n;k++) {
+            const q=(k+1)%n;
+            face(start+k,row+k,start+q,start+q,row+k,row+q);
+          }
+          start=row;
+        }
+        const end=pt(side+drift+.0025*Math.sin(5.3),offset+len,h0+lift,2.4,.5,1);
+        for(let k=0;k<n;k++)face(end,start+k,start+(k+1)%n);
+      }
+      tube(length,thick,-sway*.46,-length*.5,sway,thick*.83,up);
+      if(!small&&R()<.41)tube(length*.26,thick*.56,0,0,(R()<.5?1:-1)*length*.16,thick+up*.5,thick*.68);
+      imprint(thick*2.15+.003+abs(sway)*.31,length*.68,0);
+    }
+    function pebble(){
+      const r=.006+.022*R(),long=r*(.86+1.26*R()),h=r*(.31+.64*R());
+      const n=small?6:9;
+      rgb.setHex([0x565249,0x67543f,0x524c3e,0x49453f,0x7d7367,0x54402e][floor(R()*6)]);
+      const first=vertices;
+      for(let j=0;j<n;j++){
+        const angle=(j+.26*R())*6.2831853/n;
+        const length=.76+.36*R();
+        const a=Math.cos(angle)*r*length,b=Math.sin(angle)*long*length;
+        pt(a,b,-.002,.57,j/n,0.);
+        pt(a*.83,b*.75,h*(.26+.48*R()),.76+.31*R(),j/n,.65);
+      }
+      const top=pt((R()-.5)*r*.69,(R()-.5)*long*.61,h,1.15,.5,1.);
+      for(let j=0;j<n;j++){
+        const a=first+j*2,b=first+(j+1)%n*2;
+        face(a,a+1,b,a+1,b+1,b,a+1,top,b+1);
+      }
+      imprint(r*1.67+.005,long*1.46+.006,0);
+    }
+    for(let k=0;k<n;k++) {
+      seed=(hash(plot,k+1191)*2147483647)|0;
+      x=(ix+R())*litterSize;
+      z=(iz+R())*litterSize;
+      const woods=forest(x,z),scar=bare(x,z);
+      const shade=typeof ctx.treeShade==='function' ? sat(ctx.treeShade(x,z)||0) : .6*woods;
+      const abundance=.036+woods*.54+shade*.36+scar*.38;
+      if(R()>abundance)continue;
+      const angle=R()*Math.PI*2;si=Math.sin(angle);co=Math.cos(angle);
+      tone=(.65+R()*.64)*(1.-.34*shade);
+      salt=R();
+      const value=R();
+      kind=value<.11+.42*scar ? 2 : value>.84 ? 1 : 0;
+      if(kind===1)twig();else if(kind===2)pebble();else leaf();
+    }
+    windfallNormals(p,i,a.normal.array,vertices,indices);
+    dirtyPrefix(a.position,3*vertices);
+    dirtyPrefix(a.normal,3*vertices);
+    dirtyPrefix(a.color,3*vertices);
+    dirtyPrefix(a.litter,4*vertices);
+    dirtyPrefix(g.index,indices);
+    dirtyPrefix(h.attributes.position,shadows);
+    g.setDrawRange(0,indices);
+    h.setDrawRange(0,shadows/2);
+    const cx=(ix+.5)*litterSize,cz=(iz+.5)*litterSize;
+    let low=height(cx,cz),high=low;
+    for(let k=1;k<3*vertices;k+=3){low=min(low,p[k]);high=max(high,p[k]);}
+    const pad=litterSize*.5+.24;
+    g.boundingBox.min.set(cx-pad,low-.125,cz-pad);
+    g.boundingBox.max.set(cx+pad,high+.075,cz+pad);
+    g.boundingBox.getBoundingSphere(g.boundingSphere);
+    return cell;
+  }
+
+  function debris(ctx,land) {
+    const mats=driftMaterials(ctx,land);
+    const group=new ctx.THREE.Group();
+    group.name='Near ground / windfall';
+    const cells=new Map(),warm=new Map(),jobs=[],pool=[];
+    ctx.scene.add(group);
+    let lastX=Infinity,lastZ=Infinity;
+    function drop(item) {
+      if(!item.cell)return;
+      const {solid,shade}=item.cell;
+      group.remove(solid,shade);
+      solid.geometry.dispose();shade.geometry.dispose();
+    }
+    function distanceSq(item,eye){
+      const dx=max(0,abs(eye.x-item.midX)-litterSize*.5);
+      const dz=max(0,abs(eye.z-item.midZ)-litterSize*.5);
+      return dx*dx+dz*dz;
+    }
+    function update(frustum){
+      if(!ctx.camera)return;
+      const eye=ctx.camera.position;
+      const X=floor(eye.x/litterSize),Z=floor(eye.z/litterSize);
+      if(lastX!==X||lastZ!==Z){
+        jobs.length=0;
+        for(const [key,item] of cells) {
+          if(abs(item.x-X)>2||abs(item.z-Z)>2) {
+            if(item.cell)group.remove(item.cell.solid,item.cell.shade);
+            cells.delete(key);
+            warm.set(key,item);
+          }
+        }
+        // Keep a narrow inactive buffer to avoid churn while stepping back
+        // and forth across a cell boundary.
+        for(let z=Z-2;z<=Z+2;z++)for(let x=X-2;x<=X+2;x++) {
+          const key=x*8192+z;
+          if(cells.has(key))continue;
+          if(warm.has(key)){
+            const back=warm.get(key);warm.delete(key);
+            cells.set(key,back);
+            if(back.cell)group.add(back.cell.solid,back.cell.shade);
+          } else {
+            const item={key,x,z,midX:(x+.5)*litterSize,midZ:(z+.5)*litterSize};
+            item.rank=distanceSq(item,eye);
+            jobs.push(item);
+          }
+        }
+        while(warm.size>10) {
+          const key=warm.keys().next().value;
+          pool.push(warm.get(key).cell);warm.delete(key);
+        }
+        lastX=X;lastZ=Z;
+      }
+      if(jobs.length){
+        // Near a jump, build everything that can be seen this frame. While
+        // walking, fetch the nearest hidden plot in advance, one per frame.
+        for(const job of jobs)job.rank=distanceSq(job,eye);
+        jobs.sort((a,b)=>b.rank-a.rank);
+        let built=0;
+        while(jobs.length && (!built||jobs[jobs.length-1].rank<30.25)){
+          const item=jobs.pop();
+          const cell=item.cell=driftCell(ctx,item.x,item.z,mats,pool.pop());
+          cells.set(item.key,item);
+          if(cell)group.add(cell.solid,cell.shade);
+          built++;
+        }
+      }
+      for(const item of cells.values())if(item.cell) {
+        const d=distanceSq(item,eye);
+        const geom=item.cell.solid.geometry;
+        const seen=d<33.7 && geom.drawRange.count>0 && (!frustum||frustum.intersectsBox(geom.boundingBox));
+        item.cell.solid.visible=seen;
+        item.cell.shade.visible=seen&&d<29.3;
+      }
+    }
+    function dispose(){
+      ctx.scene.remove(group);
+      for(const item of cells.values())drop(item);
+      for(const item of warm.values())drop(item);
+      for(const cell of pool)drop({cell});
+      cells.clear();warm.clear();jobs.length=pool.length=0;
+      mats.sunlit.dispose();mats.soft.dispose();
+    }
+    return {update,dispose};
+  }
+
+
+  function build(ctx) {
+    const {THREE:T,scene}=ctx;
+    const ground=new T.Group();
+    ground.name='Pasture / hillside contours';
+    const land=surface(ctx), grid=strips();
+    for(const strip of grid) meshStrip(T,strip,ground,land.material);
+    apron=grid;
+    scene.add(ground);
+    const sward=fringe(ctx,land), litter=debris(ctx,land);
+    const clip=new T.Frustum(),vp=new T.Matrix4(),lastVP=new T.Matrix4();
+    let clipped=false;
+    let elapsed=0, baked=false;
+    function update(dt=0,t) {
+      elapsed=Number.isFinite(t)?t:elapsed+dt;
+      if(!baked && typeof ctx.treeShade==='function') {
+        addTreeShade(grid,ctx.treeShade);
+        baked=true;
+      }
+      land.update(elapsed);
+      let frustum=null;
+      const cam=ctx.camera;
+      if(cam?.projectionMatrix&&cam.matrixWorldInverse&&cam.updateMatrixWorld) {
+        cam.updateMatrixWorld();
+        vp.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
+        if(!clipped||!vp.equals(lastVP)){
+          clip.setFromProjectionMatrix(vp);lastVP.copy(vp);clipped=true;
+          for(const m of ground.children)clipGround(m,clip);
+        }
+        frustum=clip;
+      }
+      sward.update(frustum);
+      litter.update(frustum);
+    }
+    function dispose() {
+      scene.remove(ground);
+      if(apron===grid)apron=null;
+      for(const m of ground.children)m.geometry.dispose();
+      sward.dispose();
+      litter.dispose();
+      land.dispose();
+    }
+    return {ready:land.ready,update,dispose};
+  }
+
+
+  window.MeadowTerrain={height, forest, clearing, isForest, humidity, bare, build};
+})();
+

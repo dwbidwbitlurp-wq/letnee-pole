@@ -1,0 +1,10 @@
+const fs = require('node:fs'), path=require('node:path');
+const [root,output] = process.argv.slice(2);
+const file = (name) => fs.readFileSync(path.resolve(root,name.split('?')[0]),'utf8');
+let html = file('index.html');
+html=html.replace(/<link\b(?=[^>]*\brel=["']stylesheet["'])(?=[^>]*\bhref=["']([^"']+)["'])[^>]*>/gi,(_,name)=>'<style>\n'+file(name)+'\n</style>');
+html=html.replace(/<script\b(?=[^>]*\bsrc=["']([^"']+)["'])[^>]*>\s*<\/script>/gi,(_,name)=>'<script>\n'+file(name).replace(/<\/script/gi,'<\\/script')+'\n</script>');
+const license=file('vendor/LICENSE-three.txt');
+html=html.replace(/<!doctype html>/i,s=>s+'\n<!--\n'+license+'\n-->');
+fs.writeFileSync(output,html);
+console.log(path.basename(output), fs.statSync(output).size);
