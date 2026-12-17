@@ -21,7 +21,7 @@
   const viewPresets = Object.freeze([
     {name: 'Склон',       x: 0,    z: 25,   yaw: 0,      pitch: .044, fov: 58},
     {name: 'Под ветвями', x: 86.5, z: 1.2,  yaw: .732,   pitch: .328,  fov: 58},
-    {name: 'Панорама',    x: 0,    z: 25,   yaw: -.26,   pitch: -.009, fov: 58},
+    {name: 'Панорама',    x: 0,    z: 25,   yaw: -.270,  pitch: -.0066, fov: 57.6, tilt: .012},
     {name: 'Опушка',      x: -3,   z: -101, yaw: 0,      pitch: .21,  fov: 42}
   ]);
   const sunVector = [-.44, .69, -.57];
@@ -87,6 +87,7 @@
       this.x = place.x;
       this.z = place.z;
       this.vx = this.vz = this.vertical = this.phase = this.sway = this.roll = 0;
+      this.tilt = this.reduce ? 0 : (place.tilt || 0);
       this.yaw = this.aimYaw = place.yaw;
       this.pitch = this.aimPitch = place.pitch;
       this.fov = this.targetFov = this.baseFov = place.fov;
@@ -102,7 +103,7 @@
       this.apply();
     }
     position() {
-      return {x: this.x, z: this.z, yaw: this.yaw, pitch: this.pitch, fov: this.targetFov, crouch: this.player.crouching};
+      return {x: this.x, z: this.z, yaw: this.yaw, pitch: this.pitch, fov: this.targetFov, tilt: this.tilt, crouch: this.player.crouching};
     }
     stop() {
       this.vx = this.vz = this.player.speed = this.sway = this.roll = 0;
@@ -132,8 +133,10 @@
     }
     integrate(dt, input) {
       this.turn(input.lookX * 1.58 * dt, input.lookY * 1.32 * dt);
+      const lastYaw=this.yaw, lastPitch=this.pitch;
       this.yaw = follow(this.yaw, this.aimYaw, 53, dt);
       this.pitch = follow(this.pitch, this.aimPitch, 53, dt);
+      const angle=Math.abs(this.yaw-lastYaw)+Math.abs(this.pitch-lastPitch);
       if (Math.abs(this.yaw) > 2 * TAU) {
         const wrapped = Math.round(this.yaw / TAU) * TAU;
         this.yaw -= wrapped;
@@ -160,6 +163,12 @@
         this.edge = false;
       }
       const dist = Math.hypot(this.x-oldX, this.z-oldZ);
+      // At rest the third lookout has a slight natural head tilt. Lose
+      // it with actual travel or gaze displacement, never a timer at rest.
+      if(this.tilt) {
+        this.tilt*=Math.exp(-1.85*dist-2.95*angle);
+        if(Math.abs(this.tilt)<.00001)this.tilt=0;
+      }
       const speed = dist / dt;
       const sprint = ease(1.7, 4.5, speed);
       // Share a distance-locked footfall clock with the soundscape. Each
@@ -194,7 +203,7 @@
       const lift = (.023 * Math.cos(2*this.phase) + .002*stride) * this.sway;
       const y = Math.max(this.ground+.40, this.groundLag + this.eye + lift);
       cam.position.set(this.x+Math.cos(this.yaw)*side, y, this.z-Math.sin(this.yaw)*side);
-      cam.rotation.set(this.pitch - .0006 * this.sway * Math.cos(2*this.phase), this.yaw, this.roll - .0015 * this.sway * stride, 'YXZ');
+      cam.rotation.set(this.pitch - .0006 * this.sway * Math.cos(2*this.phase), this.yaw, this.tilt + this.roll - .0015 * this.sway * stride, 'YXZ');
       if (cam.fov !== this.fov) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
       cam.updateMatrixWorld(true);
     }
@@ -218,6 +227,11 @@
       this.anchor = new T.Vector3();
       this.last = new T.Vector3(1e8,1e8,1e8);
       this.looking = new T.Vector3();
+      this.cropEnabled=high&&renderer.capabilities.isWebGL2;
+      this.cropDrawn=false;
+      this.cropStamp=-1;
+      this.cropDirection=new T.Vector3();
+      ctx.detailLightDue=undefined;
       this.clearAir = new T.Color(0xc9dceb);
       this.sunlitAir = new T.Color(0x9ec4ed);
       this.iris = 0;
@@ -299,11 +313,28 @@
       this.adapt(t,force);
       const was=this.hasCasters;
       this.hasCasters=this.needsShadow(point,force);
-      // A boundary crossing always refreshes once, clearing the old map.
-      if(!force && was===this.hasCasters) {
-        if(!this.hasCasters) return;
-        if(t-this.lastTime<(quality==='high'?.065:.119) && point.distanceToSquared(this.last)<.36) return;
+      // The broad map and the tiny leaf-depth crop are independent.
+      // Keep both at the same cadence, but stagger them by half a tick to
+      // avoid submitting both canopies in one frame. A jump, quick turn,
+      // discontinuity or sub-15 Hz device forces a fresh crop immediately.
+      const period=quality==='high'?.065:.119;
+      const elapsed=t-this.lastTime;
+      const changed=force || was!==this.hasCasters || elapsed<0;
+      const moved=point.distanceToSquared(this.last)>=.36;
+      const wide=changed || (this.hasCasters&&(moved||elapsed>=period));
+      if(this.cropEnabled) {
+        const turn=this.cropDirection.dot(this.looking)<.93;
+        if(wide) {
+          this.ctx.detailLightDue=changed||moved||turn||!this.cropDrawn||t-this.cropStamp>.137;
+          this.cropDrawn=false;
+        } else if(!renderer.shadowMap.needsUpdate) {
+          this.ctx.detailLightDue=this.hasCasters&&
+            (turn||(!this.cropDrawn&&elapsed>=period*.5));
+          if(this.ctx.detailLightDue) this.cropDrawn=true;
+        }
+        if(this.ctx.detailLightDue) { this.cropDirection.copy(this.looking); this.cropStamp=t; }
       }
+      if(!wide) return;
       const origin = this.origin.copy(point);
       const step = this.texel;
       const a = Math.round(origin.dot(this.u) / step) * step;
@@ -399,18 +430,41 @@
         vertices.push(-1,-1,layer,1,-1,layer,1,1,layer,-1,1,layer);
         indices.push(base,base+1,base+2,base+2,base+3,base);
       }
+      this.patch=new T.FramebufferTexture(64,64);
+      this.patch.name='Солнце · просвет в листве';
+      this.corner=new T.Vector2();
+      this.aperture=new T.Vector3();
       this.haloGeo=new T.BufferGeometry();
       this.haloGeo.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
       this.haloGeo.setIndex(indices);
       this.haloMat = new T.ShaderMaterial({
         uniforms:{sun:{value:this.sun},strength:this.power,aspect:this.aspect,
-          opening:{value:this.opening},axis:{value:this.axis}},
+          opening:{value:this.opening},axis:{value:this.axis},
+          patchMap:{value:this.patch},aperture:{value:this.aperture}},
         vertexShader:`
           uniform vec2 sun;
           uniform float aspect;
+          uniform sampler2D patchMap;
+          uniform vec3 aperture;
           varying vec2 p;
+          // Verify the exact current frame: while the async depth query
+          // was in flight, a moving leaf might have cleared the disk.
+          float meter(vec2 uv) {
+            return dot(texture2D(patchMap,uv).rgb,vec3(.27,.60,.13));
+          }
+          bool brokenLight() {
+            vec2 uv=aperture.xy;
+            float a=meter(uv),b=a;
+            for(int j=0;j<6;j++) {
+              float angle=float(j)*1.04719755;
+              float v=meter(uv+aperture.z*vec2(cos(angle),sin(angle)));
+              a=min(a,v); b=max(b,v);
+            }
+            return b-a>.18 && a<.67 && b>.52;
+          }
           varying float layer;
           void main(){
+            if(!brokenLight()){gl_Position=vec4(3.,3.,3.,1.);return;}
             vec2 center=vec2(-.0085,.002);
             layer=position.z;
             vec2 origin=layer<.5?sun:layer<1.5?center*1.95-sun*.95:center*2.12-sun*1.12;
@@ -435,23 +489,40 @@
               float asym=clamp(.65+.72*dot(opening,n),.22,1.16);
               float cut=max(0.,dot(dual,axis));
               float lobe=pow(cut,17.)*asym;
-              float inner=2.3*exp(-32.*r);
+              // Broad amber veil under the aperture, not a regular star.
+              // Forward scatter on the glass fades into the lower half.
+              float inner=1.56*exp(-32.*r)+.203*exp(-105.*r*r);
               float veil=.33*exp(-12.2*r)+.24*exp(-7.7*r);
-              float shaft=exp(-62.*abs(p.x+.104*p.y))*exp(-7.7*r)*smoothstep(.0,.04,-p.y);
-              float diffraction=.58*shaft+.61*lobe*exp(-14.6*r);
-              vec3 glow=vec3(1.,.945,.862)*inner+vec3(1.,.715,.457)*veil;
-              glow+=vec3(1.,.704,.42)*diffraction;
+              vec2 spread=p-vec2(.004,-.027);
+              float amber=.293*exp(-32.*dot(spread,spread));
+              float shaft=exp(-47.*abs(p.x+.104*p.y))*exp(-5.45*r)*smoothstep(.007,.107,-p.y);
+              float diffraction=.63*shaft+.55*lobe*exp(-14.6*r);
+              vec3 glow=vec3(1.,.959,.936)*inner+vec3(1.,.715,.457)*veil;
+              glow+=vec3(1.,.826,.745)*amber+vec3(1.,.789,.621)*diffraction;
               light=glow*(1.-smoothstep(.34,.46,r));
             }
             gl_FragColor=vec4(max(light,vec3(0.))*strength,1.);
           }`,
-        blending:T.AdditiveBlending, depthWrite:false, depthTest:false,
+        // A screen blend warms the branch, preserving existing sky radiance
+        // instead of clipping the whole gap to featureless white.
+        blending:T.CustomBlending, blendSrc:T.OneMinusDstColorFactor, blendDst:T.OneFactor,
+        blendSrcAlpha:T.ZeroFactor, blendDstAlpha:T.OneFactor,
+        depthWrite:false, depthTest:false,
         transparent:true, toneMapped:false
       });
       this.halo = new T.Mesh(this.haloGeo,this.haloMat);
       this.halo.renderOrder = 11220;
       this.halo.frustumCulled = false;
       this.halo.visible = false;
+      this.halo.onBeforeRender=renderer=>{
+        // 16 KiB, GPU-local, no CPU readback. Only when partial occlusion
+        // was already detected; open sky and closed canopy pay nothing.
+        const {width:w,height:h}=renderer.domElement;
+        const x=(.5+.5*this.sun.x)*w,y=(.5+.5*this.sun.y)*h;
+        this.corner.set(clamp(Math.floor(x)-32,0,w-64),clamp(Math.floor(y)-32,0,h-64));
+        this.aperture.set((x-this.corner.x)/64,(y-this.corner.y)/64,Math.min(31,this.radius.y*h*.33)/64);
+        renderer.copyFramebufferToTexture(this.corner,this.patch);
+      };
       ctx.scene.add(this.halo);
     }
     reset() {
@@ -555,7 +626,7 @@
       const aperture=ease(.05,.35,this.coverage)*(1-ease(.65,.97,this.coverage));
       const amount=aperture*this.lastTransmission;
       this.power.value=amount>0?follow(this.power.value,amount,amount>this.power.value?18:32,dt):0;
-      this.halo.visible=this.power.value>.002;
+      this.halo.visible=this.power.value>.002&&renderer.domElement.width>=64&&renderer.domElement.height>=64;
     }
     dispose() {
       if (!this.enabled) return;
@@ -565,6 +636,7 @@
       }
       this.halo.removeFromParent();
       this.quad.dispose();
+      this.patch.dispose();
       this.haloGeo.dispose();
       this.probeMat.dispose();
       this.haloMat.dispose();
@@ -891,6 +963,7 @@
           if(!['playing','loading'].includes(app.state)) this.unlock();
         }
         if(was && !this.locked && app.state==='playing') app.showMenu();
+        if(was && !this.locked && app.state==='loading') app.pauseAfterLoad=true;
         app.refresh();
       });
       document.addEventListener('pointerlockerror',()=>this.lockDenied());
@@ -955,7 +1028,15 @@
         'ControlLeft','ControlRight','ShiftLeft','ShiftRight','KeyC','KeyZ','KeyH','KeyM','KeyF','KeyP','Escape','Enter','Space',
         'Digit1','Digit2','Digit3','Digit4','Numpad1','Numpad2','Numpad3','Numpad4']);
       document.addEventListener('keydown',e=>{
-        if(!gameKeys.has(e.code) || e.altKey || e.metaKey || e.isComposing || app.state==='failed' || app.state==='loading') return;
+        if(!gameKeys.has(e.code) || e.altKey || e.metaKey || e.isComposing || app.state==='failed') return;
+        if(app.state==='loading') {
+          if(!app.isLoading||e.repeat||e.ctrlKey) return;
+          if(app.panorama&&/^(Digit|Numpad)[1-4]$/.test(e.code)) {
+            e.preventDefault();
+            app.pendingView=Number(e.code.slice(-1));
+          } else if(e.code==='Escape'||e.code==='KeyP') app.pauseAfterLoad=true;
+          return;
+        }
         if(app.state==='menu') {
           if(e.code==='Escape') {
             e.preventDefault();
@@ -994,6 +1075,7 @@
       const pauseIfAway=()=>{
         this.clear();
         if(app.state==='playing') app.showMenu();
+        else if(app.state==='loading') app.pauseAfterLoad=true;
       };
       window.addEventListener('blur',pauseIfAway);
       document.addEventListener('visibilitychange',()=>{
@@ -1005,12 +1087,13 @@
 
   function supportsLegacy(gl) {
     // All four cameras must work, including the individual near leaves.
-    // The branch shader alone needs twelve vertex attribute slots.
+    // Branches use twelve vertex attributes; even the compact GL1 meadow
+    // uses four vertex maps for ground traits, shadows and blade shape.
     return !!(gl.getExtension('ANGLE_instanced_arrays') &&
       gl.getExtension('OES_element_index_uint') &&
       gl.getExtension('OES_standard_derivatives') &&
       gl.getParameter(gl.MAX_VERTEX_ATTRIBS)>=12 &&
-      gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS)>=1 &&
+      gl.getParameter(gl.MAX_VERTEX_TEXTURE_IMAGE_UNITS)>=4 &&
       gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>=8 &&
       gl.getParameter(gl.MAX_TEXTURE_SIZE)>=1024 &&
       gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER,gl.HIGH_FLOAT)?.precision>=16);
@@ -1099,7 +1182,7 @@
       this.camera.updateProjectionMatrix();
       this.reset();
     }
-    async open(view) {
+    async open(view,superseded=()=>false) {
       this.active=view;
       const key=view===3?1:view;
       if(this.key===key) { this.reset(); return; }
@@ -1112,6 +1195,7 @@
           document.head.appendChild(script);
         });
       }
+      if(superseded()) return;
       const art=root.MeadowPanoramas?.[key];
       if(!art || art.faces?.length!==6) throw new Error('Панорама недоступна. Для свободной ходьбы включите WebGL.');
       // Decode one face at a time: an older phone need not keep six extra
@@ -1125,6 +1209,7 @@
           image.onerror=()=>reject(new Error('Браузер не смог открыть панораму.'));
           image.src=src;
         });
+        if(superseded()) return;
         const size=Math.min(image.naturalWidth||image.width,this.mobile?1184:2048);
         source.width=source.height=size;
         dc.drawImage(image,0,0,size,size);
@@ -1375,9 +1460,9 @@
         else this.toast('WASD · идти     Мышь · осмотреться     Esc · меню',3400);
       }
     }
-    showMenu() {
+    showMenu(previous=this.state) {
       if(!['playing','ready'].includes(this.state)) return;
-      this.beforeMenu=this.state;
+      this.beforeMenu=previous;
       this.state='menu';
       this.openedAt=performance.now();
       this.controls.unlock();
@@ -1456,9 +1541,37 @@
       this.budget.resize(innerWidth,innerHeight,devicePixelRatio,this.quality);
       this.forceRender=true;
     }
+    async loadSceneScripts() {
+      const ready=()=>['MeadowSky','MeadowTrees','MeadowGrass'].every(
+        name=>typeof root[name]?.build==='function');
+      if(this.panorama||ready()) return;
+      // These classic scripts are local siblings, also usable on file://.
+      // Fetch concurrently after WebGL succeeds; execute in manifest order
+      // so each atlas is available to its consumer before the first frame.
+      const files=document.querySelectorAll('script[data-scene-src]');
+      const missing='Загружены не все файлы. Если вы открыли архив, сначала извлеките его целиком.';
+      let completed=0;
+      const load=entry=>new Promise((resolve,reject)=>{
+        const file=entry.getAttribute('data-scene-src');
+        if(!/^[a-z-]+\.js$/.test(file)) { reject(new Error(missing));return; }
+        const script=document.createElement('script');
+        script.async=false;
+        script.src=file;
+        script.onload=()=>{
+          if(this.state==='loading') {
+            this.el['status-text'].textContent='Загрузка пейзажа · '+(++completed)+' из '+files.length;
+          }
+          resolve();
+        };
+        script.onerror=()=>reject(new Error(missing));
+        document.head.appendChild(script);
+      });
+      await Promise.all(Array.from(files,load));
+      if(!ready())throw new Error(missing);
+    }
     prepare() {
       if(!T) throw new Error('Не удалось прочитать графическую библиотеку. Откройте игру повторно.');
-      const required=['MeadowTerrain','MeadowSky','MeadowTrees','MeadowGrass','MeadowAudio'];
+      const required=['MeadowTerrain','MeadowAudio'];
       const absent=required.filter(name=>typeof root[name]?.build!=='function');
       if(absent.length) {
         console.error('Missing modules:',absent.join(', '));
@@ -1524,21 +1637,30 @@
       // Shadow passes use custom depth materials, which Three otherwise
       // compiles synchronously on the first frame under a tree. Compile one
       // representative of each variant without touching its draw count.
-      const depths=new Set(),textures=new Set(),examples=new T.Group();
-      scene.traverse(obj=>{
-        const mat=obj.customDepthMaterial;
-        if(!obj.isInstancedMesh||!mat||depths.has(mat))return;
-        depths.add(mat);
+      const textures=new Set();
+      const broad=new T.Group(),fine=new T.Group(),prepared=new Set();
+      function example(group,obj,mat) {
+        if(!mat||prepared.has(mat)) return;
+        prepared.add(mat);
         const mesh=new T.InstancedMesh(obj.geometry,mat,1);
         if(obj.instanceColor)mesh.setColorAt(0,new T.Color(0xffffff));
-        examples.add(mesh);
+        group.add(mesh);
+      }
+      scene.traverse(obj=>{
+        if(!obj.isInstancedMesh||!obj.customDepthMaterial)return;
+        // A wide canopy casts simplified shadows, while the near leaf tile
+        // uses the actual moving tips. These are different shader programs.
+        const wide=obj.material?.depthWide;
+        if(wide) example(broad,obj,wide);
+        else if(obj.castShadow) example(broad,obj,obj.customDepthMaterial);
+        if(obj.fineProxy) example(fine,obj,obj.fineProxy.material);
         const tex=obj.material?.uniforms?.uMap?.value;
         if(tex?.isTexture&&!tex.isRenderTargetTexture)textures.add(tex);
       });
       this.nearTextures=[...textures];
       this.idleMisses=0;
       waiting.push(renderer.compileAsync(scene,camera));
-      if(depths.size) {
+      if(prepared.size) {
         const previous=renderer.getRenderTarget();
         const depthSurface=new T.WebGLRenderTarget(1,1,{depthBuffer:false});
         try {
@@ -1546,10 +1668,8 @@
           const globalDepth=new T.Scene(),skyLight=new T.HemisphereLight(),direct=new T.DirectionalLight();
           direct.castShadow=true;
           globalDepth.add(skyLight,direct);
-          waiting.push(renderer.compileAsync(examples,camera,globalDepth));
-          if(ctx.quality==='high'&&renderer.capabilities.isWebGL2) {
-            waiting.push(renderer.compileAsync(examples,camera,new T.Scene()));
-          }
+          if(broad.children.length) waiting.push(renderer.compileAsync(broad,camera,globalDepth));
+          if(fine.children.length) waiting.push(renderer.compileAsync(fine,camera,new T.Scene()));
         } finally {
           renderer.setRenderTarget(previous);
           depthSurface.dispose();
@@ -1572,15 +1692,41 @@
         this.warmTextures();
       });
     }
+    finishInstall(resume) {
+      if(this.state==='failed') return;
+      this.lastFrame=0;
+      this.isLoading=false;
+      this.state='ready';
+      this.refresh();
+      if(!resume) {
+        if(!this.panorama) this.warmTextures();
+      } else if(this.pauseAfterLoad||document.hidden) {
+        // A tab switch, Escape or lost mouse capture while assets were
+        // decoding must not silently restart play and sound on return.
+        this.showMenu('playing');
+      } else this.enter(false);
+    }
     async install(pose,resume=false) {
       if(this.isLoading) return;
       this.isLoading=true;
+      this.pauseAfterLoad=!!document.hidden;
       this.state='loading';
       this.el['status-text'].textContent=this.panorama?'Загрузка панорамы…':'Загрузка поля…';
       this.refresh();
       if(this.panorama) {
-        const view=this.currentView||this.panorama.active;
-        await this.panorama.open(view);
+        let view=this.currentView||this.panorama.active;
+        // Keep only the most recent request while a cubemap decodes.
+        // Never paint or resume the soundscape for an obsolete view.
+        const superseded=()=>this.pendingView&&this.pendingView!==view;
+        for(;;) {
+          this.pendingView=0;
+          try { await this.panorama.open(view,superseded); }
+          catch(error) { if(!superseded()) throw error; }
+          if(!superseded()) break;
+          this.currentView=view=this.pendingView;
+          this.ctx.viewRevision++;
+          pose=viewPresets[view-1];
+        }
         this.resize();
         this.ctx.quality=this.quality;
         this.ctx.viewNumber=this.currentView;
@@ -1588,11 +1734,7 @@
         if(!this.audio) this.audio=this.ctx.audio=root.MeadowAudio.build(this.ctx);
         this.updateVolume();
         this.panorama.draw();
-        this.lastFrame=0;
-        this.isLoading=false;
-        this.state='ready';
-        this.refresh();
-        if(resume) this.enter(false);
+        this.finishInstall(resume);
         return;
       }
       await nextPaint();
@@ -1633,11 +1775,7 @@
       this.renderWorld(0);
       this.sTime=this.frames=this.lastFrame=0;
       this.forceRender=true;
-      this.isLoading=false;
-      this.state='ready';
-      this.refresh();
-      if(resume) this.enter(false);
-      else this.warmTextures();
+      this.finishInstall(resume);
     }
     renderWorld(dt) {
       const t=this.worldTime, ctx=this.ctx;
@@ -1724,6 +1862,8 @@
     async init() {
       try {
         this.prepare();
+        await this.loadSceneScripts();
+        if(this.state==='failed')return;
         await this.install(viewPresets[this.currentView-1]);
       } catch(error) { this.report(error); }
     }

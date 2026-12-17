@@ -62,9 +62,9 @@
       let startFlare=choose(.52,.9);
       const base=distant?[39,57,11]:(straw?[39,41,14]:[20,31,7]);
       const half=distant?(broad?[41,64,14]:[54,76,15]):
-                 (straw?[78,77,32]:(broad?[39,65,17]:[52,75,18]));
+                 (straw?[76,77,32]:(broad?[39,65,17]:[52,75,18]));
       const tip=distant?(straw?[108,110,52]:(broad?[70,93,26]:[78,105,31])):
-                (straw?[138,132,62]:(broad?[77,109,38]:[105,129,45]));
+                (straw?[130,130,63]:(broad?[77,109,38]:[105,129,45]));
       for(let j=0;j<=n;j++) {
         const t=j/n,q=t*t,arch=t-q;
         const u=x+dx*(.38*t+.62*q)+lean*arch;
@@ -128,11 +128,37 @@
       c.beginPath(); c.moveTo(0,0); c.lineTo(ca*l*.95,sa*l*.95); c.stroke();
       c.restore();
     }
+    const strand=random(0xb7389321);
+    // Fine, separated lengths swept across the upper level, including
+    // a few sun-bleached lengths which have lost their soft green tip.
+    function filaments(direction,dry) {
+      const count=dry?11:Math.round(4+9*strand());
+      for(let j=0;j<count;j++) {
+        const x=17+222*strand(),y=115+127*strand();
+        const a=direction+(.14+.97*strand())*(strand()<.5?-1:1);
+        const dx=Math.max(9-x,Math.min(247-x,169*a));
+        const rise=y*(.23+.72*strand());
+        const tail=strand()*.62;
+        const isDry=strand()<(dry?.31:.057);
+        const glow=.49+.56*strand();
+        const g=c.createLinearGradient(x,y,x+dx,y-rise*(1.-tail*.8));
+        g.addColorStop(0,'rgba(24,44,12,.16)');
+        g.addColorStop(.51,isDry?'rgba(93,92,42,.61)':'rgba(57,78,19,.78)');
+        g.addColorStop(.86,isDry?rgb(177*glow,164*glow,106*glow):rgb(139*glow,156*glow,78*glow));
+        g.addColorStop(1,'rgba(188,190,126,0)');
+        c.strokeStyle=g;
+        c.lineWidth=1.32+1.67*strand();
+        c.beginPath();c.moveTo(x,y);
+        c.bezierCurveTo(x+.34*dx,y-.57*rise,x+.49*dx,y-1.10*rise,
+                        x+dx,y-rise*(1.-tail));
+        c.stroke();
+      }
+    }
     const herbs=random(0xe4c638a1);
     for(let k=0;k<16;k++) {
       c.save(); c.translate(k%4*tile,Math.floor(k/4)*tile); c.scale(tile/256,tile/256);
       c.beginPath(); c.rect(3,3,250,250); c.clip();
-      const direction=choose(-.51,.51)*(distant?.35:.89);
+      const direction=choose(-.51,.51)*(distant?.35:1.04);
       const dry=k===7 || k===10, broadMix=(k%3===0)?.245:.091;
       const tops=choose(.83,1.08);
       // In the foreground, a staggered mix of flat mats, broad rosettes,
@@ -143,66 +169,68 @@
           const cluster=choose(20,236);
           const base=choose(210,266);
           const habit=rng(),brush=direction+choose(-.57,.57);
-          const flat=habit<.26;
-          const rosette=habit>.84;
-          const tall=!rosette && !flat && habit>.60;
-          const blades=rosette?4:tall?5:flat?7:6;
-          const lum=choose(.68,1.15);
+          const flat=habit<.31;
+          const rosette=habit>.89;
+          const tall=!rosette && !flat && habit>.677;
+          const blades=rosette?5:tall?6:flat?10:8;
+          const lum=choose(.658,1.17);
           const growth=tops*choose(.76,1.08);
           for(let i=0;i<blades;i++) {
             const broad=rosette || (!tall && !flat && rng()<.086);
             const straw=rng()<(dry?.138:.032);
             const x=cluster+choose(-19,19);
             const axial=(i/(blades-1)-.5)*1.83;
-            let sweep=.68*brush+.64*axial+choose(-.28,.28);
-            if(tall)sweep*=.47;
+            let sweep=.88*brush+.51*axial+choose(-.27,.27);
+            if(tall)sweep*=.65;
             if(flat)sweep+=sweep<0?-.63:.63;
             const h=choose(156,262)*growth*(broad?.84:tall?1.13:1.);
             const dx=Math.max(8-x,Math.min(248-x,sweep*h*.91));
-            const curl=flat?choose(.34,.78):tall?choose(.008,.165):choose(.02,.36);
-            const width=broad?choose(17,34):tall?choose(5.1,10.5):choose(6.,13.3);
+            const curl=flat?choose(.29,.79):tall?choose(.022,.206):choose(.06,.434);
+            const width=broad?choose(13,25.9):tall?choose(4.7,9.4):choose(5.3,11.3);
             ribbon(x,base,dx,Math.min(h,(base-8)*(1.+curl*.73)),curl,width,
                    lum*choose(.62,1.32),straw,broad);
           }
         }
-        if(k%2===1 || k===4) {
+        if(k%3!==0 || k===9) {
           const cx=84+89*herbs(),cy=145+53*herbs();
           for(let i=0;i<7;i++) {
             const angle=-3.14+.518*i+.50*(herbs()-.5);
             plantain(cx+22*(herbs()-.5),cy+19*(herbs()-.5),46+48*herbs(),
-                     10+16*herbs(),angle,.76+.42*herbs());
+                     6.7+10*herbs(),angle,.76+.42*herbs());
           }
         }
         // Wind-folded lengths extend across successive clumps and soften the
         // change from individual tips to a continuous bed of younger leaves.
-        for(let i=0;i<13;i++) {
-          const x=choose(19,237),y=choose(175,256);
+        for(let i=0;i<18;i++) {
+          const x=choose(19,237),y=choose(137,256);
           const dx=Math.max(7-x,Math.min(249-x,choose(-219,219)));
-          const curl=choose(.16,.88);
+          const curl=choose(.17,.70);
           const straw=rng()<(dry?.26:.107);
           ribbon(x,y,dx,choose(.58,1.06)*y,curl,choose(2.6,6.1),choose(.79,1.42),straw,false);
         }
+        filaments(direction,dry);
         c.restore();
         continue;
       }
-      for(let j=0;j<(distant?8:12);j++) {
+      // The coarser strokes represent groups of similarly lit stems. They
+      // retain an irregular upper contour after perspective minification.
+      for(let j=0;j<8;j++) {
         const cluster=choose(27,229);
         const scale=choose(.71,1.0)*tops;
         const base=choose(215,269);
-        const lean=direction+choose(-.28,.28)*(distant?.64:1.);
-        const lum=distant?choose(.63,1.28):choose(.65,1.19);
+        const lean=direction+choose(-.28,.28)*.64;
+        const lum=choose(.63,1.28);
         const tall=j===0||j===5;
-        for(let i=0;i<(distant?4:5);i++) {
+        for(let i=0;i<4;i++) {
           const broad=!tall && rng()<broadMix;
           const straw=rng()<(dry?.194:.049);
           const x=cluster+choose(-18,18);
-          const sweep=lean+choose(-.86,.81)*(distant?.45:.76);
+          const sweep=lean+choose(-.86,.81)*.45;
           const h=choose(139,262)*scale*(broad?.72:tall?1.15:1.);
           const dx=Math.max(9-x,Math.min(247-x,sweep*h*.81));
           const curl=tall?choose(.01,.13):Math.max(.018,Math.abs(sweep)*.45+choose(-.23,.25));
-          const width=distant?(broad?choose(29,53):tall?choose(11,21):choose(16,35)):
-                            (broad?choose(14,32):tall?choose(3.2,9.3):choose(6.6,15.2));
-          const brightness=lum*(distant?choose(.5,1.49):choose(.54,1.41));
+          const width=broad?choose(29,53):tall?choose(11,21):choose(16,35);
+          const brightness=lum*choose(.5,1.49);
           ribbon(x,base,dx,Math.min(h,(base-8)*(1.+curl*.73)),curl,width,brightness,straw,broad);
         }
       }
@@ -608,7 +636,8 @@
     function raster(cell,broad,first,count) {
       const arr=cell.data.array;
       const step=broad?16:32;
-      for(let j=first;j<count;j+=step) {
+      for(let row=first;row<count;row+=step) {
+        const j=cell.order?cell.order[row>>4]<<4:row;
         const y=arr[j+1];
         const ax=(arr[j]-ux*y-pendingOrigin.x)*ppm+n*.5;
         const az=(arr[j+2]-uz*y-pendingOrigin.z)*ppm+n*.5;
@@ -659,7 +688,7 @@
           if(layer.kind!=='BLADE' && layer.kind!=='LEAF') continue;
           const broad=layer.kind==='LEAF';
           for(const cell of layer.cells.values()) {
-            if(!cell.geo.instanceCount) continue;
+            if(!cell.total) continue;
             const b=cell.shadow;
             const x0=(b[0]-pendingOrigin.x)*ppm+n*.5;
             const x1=(b[1]-pendingOrigin.x)*ppm+n*.5;
@@ -668,9 +697,9 @@
             if(x0>=n||x1<0||z0>=n||z1<0) continue;
             if(x0>=xMin && x1<xMax && z0>=zMin && z1<zMax) continue;
             const stride=broad?768:3700;
-            for(let first=0;first<cell.geo.instanceCount;first+=stride) {
+            for(let first=0;first<cell.total;first+=stride) {
               queue.push({cell,broad,first:first*16,tx:cell.tx,tz:cell.tz,
-                count:Math.min(cell.geo.instanceCount,first+stride)*16});
+                count:Math.min(cell.total,first+stride)*16});
             }
           }
         }
@@ -712,6 +741,8 @@ uniform vec3 uCanopyOrigin;
 uniform float uCanopySpan;
 #ifdef CLOUD_VEIL
   uniform sampler2D uClouds;
+#elif defined(CLOUD_FRAGMENT)
+  varying vec2 vWeather;
 #endif
 // xyz root + shoot length. azimuth, maximum width & bend. tint + phase.
 // site records the ambient shadow, density, and two species-specific values.
@@ -1105,16 +1136,16 @@ void main() {
         float up=sqrt(clamp(1.-nod*nod,0.,1.));
         // Keep the apparent area of the cup when the petal tips become
         // smaller than a sample. Tint tends to pale straw in the haze.
-        float r=width*gate*(1.+.68*smoothstep(3.,13.,d)+.34*smoothstep(12.,22.,d));
+        float r=width*gate*(1.+1.03*smoothstep(3.9,10.4,d)+.41*smoothstep(12.,22.,d));
         pos.xz+=r*(dir*(samplePoint.x*up+nod*relief)+side*samplePoint.z);
         pos.y+=r*(relief*up-samplePoint.x*nod);
         col*=.86+.47*relief+.058*samplePoint.z;
         vUV=samplePoint.xz;
         if(pollen) col=vec3(.98,.55+.23*phase,.063);
         float broad=smoothstep(3.,7.,d);
-        col=mix(col,col*vec3(.855,.965,1.)+vec3(.059,.062,.157),broad);
-        float glare=smoothstep(9.,26.,d);
-        col=mix(col,vec3(.44,.48,.19),.41*glare);
+        col=mix(col,col*vec3(.864,.966,1.)+vec3(.078,.060,.135),broad);
+        float glare=smoothstep(9.2,21.,d);
+        col=mix(col,vec3(.46,.51,.22),.64*glare);
         highlight=pollen?.034:.014;
       #endif
     }
@@ -1150,12 +1181,28 @@ void main() {
     }
   #endif
   float sun=sunlight(pos);
-  float veil=cloudCover(p);
+  #ifdef CLOUD_FRAGMENT
+    vWeather=(p-vec2(5.2,1.77)*uTime)/9600.;
+  #else
+    float veil=cloudCover(p);
+  #endif
   col*=aSite.y;
+  #ifdef BLOOM
+    if(head) {
+      // As the curves become smaller than the optical footprint, their
+      // pollen and reflected yellow petals resolve as one softer highlight.
+      float pale=smoothstep(.44,.68,aTint.b);
+      vec3 cup=mix(vec3(.716,.664,.381),vec3(.775,.742,.613),pale);
+      float gaze=smoothstep(1.92,4.05,d)*(1.-smoothstep(12.,22.,d));
+      col=mix(col,cup,gaze*.682);
+    }
+  #endif
   col+=sun*highlight*vec3(1.,.981,.79)+transmission*vec3(1.,.85,.26);
   col*=mix(vec3(.51,.58,.67),vec3(1.),sun);
   col*=1.-.22*aSite.x;
-  col*=sqrt(max(.08,1.02-.18*veil));
+  #ifndef CLOUD_FRAGMENT
+    col*=sqrt(max(.08,1.02-.18*veil));
+  #endif
   col*=1.-.085*press.r;
   vColour=col;
   gl_Position=projectionMatrix*viewMatrix*vec4(pos,1.);
@@ -1177,14 +1224,21 @@ varying float vDistance;
 #if defined(LEAF) || defined(BLADE) || defined(CLOVER) || defined(THATCH) || defined(FORB)
 uniform sampler2D uCuticle;
 #endif
+#ifdef CLOUD_FRAGMENT
+  varying vec2 vWeather;
+  uniform sampler2D uClouds;
+#endif
 void main() {
   vec3 c=vColour;
+  #ifdef CLOUD_FRAGMENT
+    c*=sqrt(max(.08,1.02-.18*texture2D(uClouds,vWeather).r));
+  #endif
   float covered=1.;
   #ifdef SWARD
     #ifdef DISTANT_STEMS
-      vec4 s=texture2D(uLeaves,vUV,.278);
+      vec4 s=texture2D(uLeaves,vUV,.319);
     #else
-      vec4 s=texture2D(uLeaves,vUV,.207);
+      vec4 s=texture2D(uLeaves,vUV,.366);
     #endif
     #ifdef SOFT_COVERAGE
       if(s.a<.056) discard;
@@ -1236,7 +1290,8 @@ void main() {
     c*=fold;
     if(vDistance<3.) {
       float amber=smoothstep(.71,.96,vHabit.x)*smoothstep(.65,.97,vUV.y);
-      c+=vec3(.093,.042,.016)*amber;
+      // Fade the tinge of a dry tip before skipping its fine detail.
+      c+=vec3(.093,.042,.016)*amber*(1.-smoothstep(1.68,3.,vDistance));
     }
   #elif defined(BLOOM)
     if(vDistance<5.2 && length(vUV)>.24) {
@@ -1244,8 +1299,9 @@ void main() {
       float radial=length(vUV);
       float edge=smoothstep(.72,.99,radial);
       float ridges=sin(a*25.+radial*1.45)+.59*sin(a*45.-radial*.94);
-      c*=1.+(.066*ridges+.077*edge)*(1.-smoothstep(1.,5.2,vDistance));
-      c+=vec3(.11,.028,-.028)*(1.-smoothstep(.24,.56,radial));
+      float detail=(1.-smoothstep(1.,5.2,vDistance))*smoothstep(.24,.31,radial);
+      c*=1.+detail*(.066*ridges+.077*edge);
+      c+=vec3(.11,.028,-.028)*(1.-smoothstep(.24,.56,radial))*detail;
     }
   #endif
   #if defined(LEAF) || defined(BLADE) || defined(CLOVER) || defined(THATCH) || defined(FORB)
@@ -1273,7 +1329,13 @@ void main() {
       // Retain a little diffuse bounce from the surrounding turf in deep shade.
       c=mix(max(c,vec3(.033,.050,.009)),c,smoothstep(0.,.115,c.g));
     #endif
-    c+=vec3(.019,.007,.063)*smoothstep(.25,.50,c.g);
+    // The bright side of a blade reflects some blue daylight above
+    // the pigment. Blue falls away quickly under the green canopy.
+    float sheen=smoothstep(.25,.54,c.g);
+    float wax=1.-smoothstep(10.,34.,vDistance);
+    c+=vec3(.019,.007,.063)*sheen;
+    c+=wax*(vec3(.029,.002,.073)*sheen-
+            vec3(.003,0.,.024)*(1.-smoothstep(.085,.288,c.g)));
   #endif
   c=clamp(c,0.,1.);
   // Approximate sRGB to linear, then respect the renderer's output transfer.
@@ -1346,6 +1408,7 @@ void main() {
       cell.tx=tx; cell.tz=tz;
       cell.mesh.visible=false;
       cell.geo.instanceCount=0;
+      cell.total=0; cell.mask=0;
       const job={cell,tx,tz,size,reach,fill,d:0};
       cell.pending=job;
       queue.push(job);
@@ -1389,7 +1452,13 @@ void main() {
     const count=Math.ceil(tile*tile*density);
     const capacity=count*max*batch*batch;
     const defines={[kind]:1};
-    if(shared.uClouds.value) defines.CLOUD_VEIL=1;
+    // Older WebGL 1 cards sometimes have four vertex samplers but many
+    // fragment samplers. A plant has one root coordinate at every vertex,
+    // so the slow cloud sample can move stages without moving its shadow.
+    if(shared.uClouds.value) {
+      if(config.fragmentWeather) defines.CLOUD_FRAGMENT=1;
+      else defines.CLOUD_VEIL=1;
+    }
     if(config.coverage && kind==='SWARD') defines.SOFT_COVERAGE=1;
     const uniforms=Object.assign(T.UniformsUtils.clone(T.UniformsLib.lights),shared,
       {uRange:{value:new T.Vector4(inner,outer,start,end)}});
@@ -1420,8 +1489,12 @@ void main() {
     // A tall axis-aligned box across a sloping meadow is a very loose
     // approximation. Retain the local roof and floor in small bins within
     // each draw. These are CPU bounds only; they add no meshes or draw calls.
-    const bins=size<3?5:size<7?6:8;
+    const bins=config.compact?5:size<3?5:size<7?6:8;
     const binUnit=size/bins;
+    const compact=!!config.compact && bins*bins<=30 && capacity<65535;
+    const radiusFactor=kind==='BLADE'?new Float64Array(6):null;
+    const extentFactor=new Float64Array(6);
+    const fringe=Math.min(.57,.125+.115*binUnit);
     const stride=5;
     const padRoot=kind==='SWARD'?0:kind==='BLADE'?.087:kind==='FORB'?.23:.184;
     const farJitter=kind==='SWARD'?.8977:.94498;
@@ -1432,6 +1505,7 @@ void main() {
     }
     function bounds(cell,x0,z0) {
       const b=cell.bounds,a=cell.data.array;
+      cell.occupied=0;
       for(let i=0;i<b.length;i+=stride) {
         b[i]=Infinity;b[i+1]=b[i+2]=-Infinity;b[i+3]=b[i+4]=0;
       }
@@ -1439,6 +1513,13 @@ void main() {
         const col=Math.max(0,Math.min(bins-1,(a[j]-x0)/binUnit|0));
         const row=Math.max(0,Math.min(bins-1,(a[j+2]-z0)/binUnit|0));
         const k=(col+row*bins)*stride;
+        if(compact) {
+          const id=j>>4;
+          cell.order[id]=id;
+          cell.item[id]=id;
+          cell.bin[id]=col+row*bins;
+          cell.occupied|=1<<(col+row*bins);
+        }
         const y=a[j+1],h=a[j+3],w=a[j+6],lean=a[j+7];
         let roof=h+.07,r=h*1.32+.076,base=0;
         if(kind==='BLADE') {
@@ -1469,32 +1550,105 @@ void main() {
         if(base>b[k+4]) b[k+4]=base;
       }
     }
-    function mayDraw(cell,x,z,planes) {
+    // Only the planes actually intersecting a whole patch can cut through
+    // one of its smaller bins. A patch entirely inside tests no planes.
+    function crossing(box,planes) {
+      let bits=0;
+      const a=box.min,b=box.max;
+      for(let j=0;j<6;j++) {
+        const p=planes[j],n=p.normal;
+        const max=(n.x>0?b.x:a.x)*n.x+(n.y>0?b.y:a.y)*n.y+(n.z>0?b.z:a.z)*n.z+p.constant;
+        if(max<0)return -1;
+        const min=(n.x>0?a.x:b.x)*n.x+(n.y>0?a.y:b.y)*n.y+(n.z>0?a.z:b.z)*n.z+p.constant;
+        if(min<.002)bits|=1<<j;
+      }
+      return bits;
+    }
+    function mayDraw(cell,x,z,planes,cuts,guard=0) {
       const b=cell.bounds,bx=cell.tx*size,bz=cell.tz*size;
-      for(let i=0,k=0;i<bins*bins;i++,k+=stride) {
-        if(b[k]===Infinity) continue;
+      let mask=0;
+      let pending=cell.occupied;
+      for(let index=0;index<bins*bins;index++) {
+        let i=index;
+        if(compact) {
+          if(!pending)break;
+          i=31-Math.clz32(pending);
+          pending^=1<<i;
+        }
+        const k=i*stride;
+        if(b[k]===Infinity)continue;
         const cx=bx+dx[i],cz=bz+dz[i];
         const u=Math.max(0,Math.abs(cx-x)-side),v=Math.max(0,Math.abs(cz-z)-side);
-        const gate=1.-cubic(inner,outer,Math.sqrt(u*u+v*v)*farJitter);
+        const dist=(Math.sqrt(u*u+v*v)-guard)*farJitter;
+        if(dist>=outer)continue;
+        const gate=dist<=inner?1:1.-cubic(inner,outer,dist);
         if(gate<.005) continue;
-        const width=side+mix(b[k+4],b[k+3],gate);
+        const extent=mix(b[k+4],b[k+3],gate);
         const lo=b[k]-.49,hi=mix(b[k+1],b[k+2],gate)+.025+b[k+4]*.28;
-        let inside=true;
-        for(let j=0;j<6;j++) {
+        let inside=true,left=cuts;
+        while(left) {
+          const j=31-Math.clz32(left);left^=1<<j;
           const p=planes[j],n=p.normal;
-          const support=cx*n.x+cz*n.z+(n.y>0?hi:lo)*n.y+
-            (Math.abs(n.x)+Math.abs(n.z))*width+p.constant;
-          if(support<-.008){inside=false;break;}
+          const flat=extentFactor[j];
+          const spread=radiusFactor?flat*side+extent*radiusFactor[j]:flat*(side+extent);
+          const support=cx*n.x+cz*n.z+(n.y>0?hi:lo)*n.y+spread+p.constant;
+          if(support<-.008-guard){inside=false;break;}
         }
-        if(inside) return true;
+        if(inside) {
+          if(!compact)return 1;
+          mask|=1<<i;
+        }
       }
-      return false;
+      return mask;
+    }
+    // Each patch keeps every stem, including the ones beyond the eye.
+    // The stems to draw form a compact prefix, in the original seed order
+    // even after many camera turns. Two small index arrays keep this an
+    // in-place operation and the canopy independent of camera direction.
+    function gather(cell,mask) {
+      if(mask===cell.mask)return;
+      const data=cell.data,rows=data.array,order=cell.order,bin=cell.bin;
+      const n=cell.total;
+      let active=0,first=cell.geo.instanceCount;
+      const item=cell.item;
+      for(let j=0;j<n;j++) {
+        if(!(mask&(1<<bin[j])))continue;
+        const to=active++,from=order[j];
+        if(to===from)continue;
+        if(to<first)first=to;
+        const dst=to<<4,src=from<<4;
+        for(let k=0;k<16;k++) {
+          const temp=rows[dst+k];
+          rows[dst+k]=rows[src+k];
+          rows[src+k]=temp;
+        }
+        const displaced=item[to];
+        order[displaced]=from;item[from]=displaced;
+        order[j]=to;item[to]=j;
+      }
+      cell.mask=mask;
+      cell.geo.instanceCount=active;
+      if(first>=active)return;
+      if(packed) {data.version++;return;}
+      for(const range of data.updateRanges) first=Math.min(first,range.start>>4);
+      data.clearUpdateRanges();
+      data.addUpdateRange(first<<4,(active-first)<<4);
+      data.needsUpdate=true;
     }
     const cast=(kind==='BLADE' && !config.lowWeave)||kind==='LEAF';
     const sun=shared.uSun.value;
     const projectX=-sun.x/sun.y,projectZ=-sun.z/sun.y;
-    function createCell() {
-      const data=new T.InstancedInterleavedBuffer(new Float32Array(capacity*16),16,1);
+    // The logical area and its stable seed stay small. A few contiguous
+    // uploads collect distant stands and the sparser near species. The
+    // dense inner ribbons retain their own direct buffers.
+    const packed=!!config.packed;
+    // Larger distant stands use wider pages. Small plants are kept in
+    // shorter runs to limit transfers while turning or moving quickly.
+    const packetSize=kind==='SWARD'?capacity*(config.texture?5:4):Math.max(capacity,2048);
+    const pages=[[],[]];
+    let generation=0;
+    function drawable(page) {
+      const data=new T.InstancedInterleavedBuffer(new Float32Array((page?packetSize:capacity)*16),16,1);
       data.setUsage(T.DynamicDrawUsage);
       const geo=new T.InstancedBufferGeometry();
       geo.setAttribute('position',proto);
@@ -1512,9 +1666,106 @@ void main() {
       mesh.castShadow=false;
       mesh.matrixAutoUpdate=false;
       mesh.renderOrder=config.order;
+      // Packed pages contain only the subcells already accepted by the
+      // analytic frustum test, never a plot's historical bounding sphere.
+      mesh.frustumCulled=!page;
       group.add(mesh);
-      return {data,geo,mesh,tx:0,tz:0,detailed:false,
+      return {mesh,geo,data};
+    }
+    function createCell() {
+      const {mesh,geo,data}=packed ? {
+        mesh:{name:material.name,visible:false},
+        geo:{instanceCount:0,boundingSphere:new T.Sphere(),boundingBox:new T.Box3()},
+        data:{array:new Float32Array(capacity*16),version:0}
+      } : drawable(false);
+      return {data,geo,mesh,tx:0,tz:0,detailed:false,total:0,mask:0,
+              page:null,bucket:null,generation:-1,published:-1,start:-1,length:0,
+              order:compact?new Uint16Array(capacity):null,
+              bin:compact?new Uint8Array(capacity):null,
+              item:compact?new Uint16Array(capacity):null,
               bounds:new Float32Array(bins*bins*stride),shadow:cast?new Float32Array(4):null};
+    }
+    // Each admitted cell occupies a contiguous run in a page. Upload a
+    // run only when its index range, placement or contents changed. The
+    // generation check also catches a slot reused while a patch was hidden.
+    function flush() {
+      generation++;
+      for(let detail=0;detail<(close?2:1);detail++) {
+        const batch=pages[detail];
+        // Keep the relative order of surviving plants. A disappearing
+        // stand cannot shift the contents of all the pages that follow it.
+        for(const page of batch) {
+          let count=0,booked=0;
+          for(const cell of page.plots) {
+            const n=cell.geo.instanceCount;
+            if(cell.mesh.visible && (cell.detailed?1:0)===detail && booked+n<=packetSize) {
+              page.plots[count++]=cell;
+              booked+=n;
+            } else if(cell.bucket===page) cell.bucket=null;
+          }
+          page.plots.length=count;
+          page.booked=booked;
+        }
+        for(const cell of cells.values()) {
+          if(!cell.mesh.visible || (cell.detailed?1:0)!==detail)continue;
+          if(cell.bucket && cell.bucket.detail===detail)continue;
+          let index=0;
+          const n=cell.geo.instanceCount;
+          while(index<batch.length && batch[index].booked+n>packetSize)index++;
+          let page=batch[index];
+          if(!page) {
+            page=drawable(true);
+            page.plots=[];
+            page.detail=detail;
+            page.booked=0;
+            if(detail) {
+              page.geo.setAttribute('position',fine);
+              if(collapse) page.geo.setAttribute('aCollapse',collapse);
+              page.geo.setIndex(fineIndices);
+            }
+            batch.push(page);
+          }
+          page.plots.push(cell);
+          page.booked+=n;
+          cell.bucket=page;
+        }
+        for(const page of batch) {
+          page.first=packetSize;
+          page.last=page.used=0;
+          const box=page.geo.boundingBox;
+          box.makeEmpty();
+          for(const cell of page.plots) {
+            box.union(cell.geo.boundingBox);
+            const n=cell.geo.instanceCount;
+            if(cell.generation!==generation-1 || cell.page!==page ||
+               cell.start!==page.used || cell.published!==cell.data.version ||
+               cell.length<n) {
+              const start=page.used;
+              page.data.array.set(cell.data.array.subarray(0,n*16),start*16);
+              page.first=Math.min(page.first,start);
+              page.last=page.used+n;
+              cell.page=page;
+              cell.start=start;
+              cell.published=cell.data.version;
+            }
+            cell.length=n;
+            cell.generation=generation;
+            page.used+=n;
+          }
+          page.geo.instanceCount=page.used;
+          page.mesh.visible=page.used>0;
+          if(page.used)box.getBoundingSphere(page.geo.boundingSphere);
+          if(page.first>=page.last)continue;
+          const data=page.data;
+          for(const range of data.updateRanges) {
+            page.first=Math.min(page.first,range.start>>4);
+            page.last=Math.max(page.last,(range.start+range.count)>>4);
+          }
+          data.clearUpdateRanges();
+          data.addUpdateRange(page.first*16,(page.last-page.first)*16);
+          data.needsUpdate=true;
+        }
+      }
     }
     function fill(cell,tx,tz) {
       cell.tx=tx; cell.tz=tz;
@@ -1587,7 +1838,7 @@ void main() {
               const h=Math.min(.769,Math.max(.085,size*(.69+.66*rng())*(1.-.115*lean)*(1.+.21*fine-.083*curl)));
               const t=straw ? .76+.20*rng() : golden;
               const gain=(.66+.54*rng())*strength;
-              const r=(.269+.31*t)*gain;
+              const r=(.269+.297*t)*gain;
               const g=(.388+.133*t)*gain;
               const b=(.092+.197*t)*gain;
               emit(px,height(px,pz)-.016,pz,h,c,s,w,lean,r,g,b,phase,q.occlusion,
@@ -1694,7 +1945,7 @@ void main() {
             const a=rng()*TAU;
             const pale=rng()<(flower?.08:.36);
             const race=flower?0:noise(x*.58+z*.21,z*.46-x*.38,3017);
-            const size=q.growth*(flower?1.198:1.35+.188*race);
+            const size=q.growth*(flower?1.244:1.35+.188*race);
             for(let j=0;j<n;j++) {
               const theta=a+2.39996323*j+.52*rng();
               const c=Math.cos(theta),s=Math.sin(theta),reach=.016+.155*rng();
@@ -1702,7 +1953,7 @@ void main() {
               const h=Math.min(1.09,size*(.82+.48*rng()));
               const lean=flower?.08+.31*rng():.09+.37*rng()+.19*q.laid;
               const warm=rng();
-              const w=flower ? (.0167+.0129*rng())*scale : (.008+.017*rng())*scale;
+              const w=flower ? (.0144+.0117*rng())*scale : (.008+.017*rng())*scale;
               let r,g,b;
               if(flower) {
                 r=pale?.87:.825+.06*warm;
@@ -1720,7 +1971,7 @@ void main() {
         }
       }
       const n=ptr/16;
-      cell.geo.instanceCount=n;
+      cell.geo.instanceCount=n; cell.total=n; cell.mask=0;
       cell.mesh.visible=!!n;
       if(n) {
         bounds(cell,x0,z0);
@@ -1740,9 +1991,13 @@ void main() {
         cell.geo.boundingBox.min.set(x0-margin,lo-.29,z0-margin);
         cell.geo.boundingBox.max.set(x0+size+margin,hi+lift,z0+size+margin);
         bb.radius=Math.hypot(size*.70711+margin,.5*(hi-lo)+lift+.29);
-        cell.data.clearUpdateRanges();
-        cell.data.addUpdateRange(0,ptr);
-        cell.data.needsUpdate=true;
+        if(compact)cell.geo.instanceCount=0;
+        else if(packed)cell.data.version++;
+        else {
+          cell.data.clearUpdateRanges();
+          cell.data.addUpdateRange(0,ptr);
+          cell.data.needsUpdate=true;
+        }
       }
     }
     const pad=Math.min(1.76,Math.max(1.04,size*.32));
@@ -1750,23 +2005,50 @@ void main() {
     const radius=visibleRadius+pad;
     // The test uses conservative bounds for the whole animating stand,
     // including the curled tip. Instancing records stay live behind the eye.
-    function cull(x,z,frustum) {
+    function cull(x,z,frustum,reset) {
+      if(frustum) for(let j=0;j<6;j++) {
+        const n=frustum.planes[j].normal;
+        extentFactor[j]=Math.abs(n.x)+Math.abs(n.z);
+        if(radiusFactor)radiusFactor[j]=Math.sqrt(n.x*n.x+n.z*n.z);
+      }
       for(const cell of cells.values()) {
         const geo=cell.geo;
         const u=Math.max(0,Math.abs((cell.tx+.5)*size-x)-size*.5);
         const v=Math.max(0,Math.abs((cell.tz+.5)*size-z)-size*.5);
         const d2=u*u+v*v;
-        cell.mesh.visible=!!(geo.instanceCount && d2<visibleRadius*visibleRadius &&
-                      (!frustum || (frustum.intersectsBox(geo.boundingBox) && mayDraw(cell,x,z,frustum.planes))));
+        if(!cell.total || d2>=visibleRadius*visibleRadius) {
+          cell.mesh.visible=false;continue;
+        }
+        const cuts=frustum?crossing(geo.boundingBox,frustum.planes):0;
+        if(cuts<0){cell.mesh.visible=false;continue;}
+        const whole=!cuts && (!frustum || (u+size)**2+(v+size)**2<(outer*.95)**2);
+        const mask=whole?(compact?cell.occupied:1):mayDraw(cell,x,z,frustum.planes,cuts);
+        if(compact && mask && mask!==cell.mask) {
+          // A shallow guard lets the camera turn or take several steps
+          // before the next gather. Reclaim stale coverage in whole groups.
+          const stale=cell.mask&~mask;
+          let rest=stale;
+          for(let i=0;i<5 && rest;i++)rest&=rest-1;
+          // A preset jump has no previous frame at this location. Begin at
+          // the exact visible subset instead of retaining old guard bands.
+          if(reset || (mask&~cell.mask) || rest) {
+            const next=!reset && cell.mask && frustum && !whole
+                      ? mayDraw(cell,x,z,frustum.planes,cuts,fringe) : mask;
+            gather(cell,next);
+          }
+        }
+        cell.mesh.visible=!!(mask&&geo.instanceCount);
         if(!close || !cell.mesh.visible) continue;
-        const d=config.focus+(cell.detailed?.54:0);
+        const d=config.focus+(!reset && cell.detailed?.54:0);
         const detailed=d2<d*d;
         if(cell.detailed===detailed) continue;
         cell.detailed=detailed;
+        if(packed)continue;
         geo.setAttribute('position',detailed?fine:proto);
         if(collapse) geo.setAttribute('aCollapse',detailed?collapse:proto);
         geo.setIndex(detailed?fineIndices:indices);
       }
+      if(packed)flush();
     }
     function near(tx,tz,x,z) {
       const qx=Math.max(0,Math.abs((tx+.5)*size-x)-size*.5);
@@ -1792,8 +2074,11 @@ void main() {
       }
     }
     function dispose() {
-      for(const cell of [...cells.values(),...spare]) {
+      if(!packed)for(const cell of [...cells.values(),...spare]) {
         group.remove(cell.mesh); cell.geo.dispose();
+      }
+      for(const batch of pages)for(const page of batch) {
+        group.remove(page.mesh); page.geo.dispose();
       }
       cells.clear(); spare.length=0; material.dispose();
     }
@@ -1832,16 +2117,23 @@ void main() {
     const layers=[];
     const gl=ctx.renderer&&ctx.renderer.getContext&&ctx.renderer.getContext();
     const coverage=!!(gl && gl.getContextAttributes && gl.getContextAttributes()?.antialias);
-    // Optional test/host budgets do not change seeds, plant density or
-    // animation. Simulate different draw ranges and CPU budgets independently.
+    // Test/host budgets do not change seeds, density or animation. Setting
+    // clipFescue, clipUnderstory or clipCards to false draws whole patches;
+    // packed:false preserves the masks, disabling draw consolidation only.
     const budget=ctx.grassBudget||{};
     const setting=(name,a,b,fallback)=>Number.isFinite(budget[name])?
         Math.min(b,Math.max(a,budget[name])):fallback;
     const stream=makeStream(setting('streamMs',.15,8,low?.77:1.04));
     function layer(options,model) {
       options.coverage=coverage;
+      options.packed=budget.packed!==false && (options.kind!=='BLADE'||!!options.lowWeave);
+      options.fragmentWeather=ctx.renderer?.capabilities?.maxVertexTextures<5
+                           && options.kind!=='SWARD' && options.kind!=='THATCH';
+      if(options.compact===undefined && options.kind!=='SWARD')
+        options.compact=budget.clipUnderstory!==false;
       let reach=1;
       if(options.kind==='SWARD') {
+        options.compact=budget.clipCards!==false;
         reach=setting(options.salt===48357?'outerScale':'middleScale',.8,1.25,1);
         options.batch=Math.round(setting('patchScale',1,2,1));
       } else if(options.kind==='BLADE' && !options.lowWeave) {
@@ -1851,6 +2143,7 @@ void main() {
       layers.push(makeLayer(T,group,terrain,setup,shared,stream,options,model));
     }
     layer({kind:'BLADE',label:'fescues',size:quality(2.5,2.5,2.5),max:quality(10,9,8),salt:98851,
+      compact:budget.clipFescue!==false,
       density:quality(77,54,38),inner:quality(4.5,4.0,3.55),outer:quality(7.7,6.9,5.95),
       scale:quality(1.,1.13,1.26),order:2,focus:quality(1.93,1.48,0),
       detail:low?null:ribbon(false,true)},ribbon(false));
@@ -1871,8 +2164,8 @@ void main() {
     layer({kind:'THATCH',label:'fallen blades',size:quality(3,3,3),max:quality(5,4,3),salt:83152,
       density:quality(19,15,12),inner:quality(2.5,2.1,1.9),outer:quality(4.5,4.2,3.7),
       order:2},ribbon(false));
-    layer({kind:'BLOOM',label:'buttercups',size:quality(8,8,7),max:3,salt:53091,
-      density:quality(.455,.41,.36),inner:quality(20,15,12),outer:quality(30,26,19),
+    layer({kind:'BLOOM',label:'buttercups',size:quality(8,8,7),max:3,salt:400475,
+      density:quality(0.575,0.508,0.442),inner:quality(20,15,12),outer:quality(30,26,19),
       scale:quality(1.,1.04,1.12),order:2},crown(false,!low));
     layer({kind:'EAR',label:'sunlit awns',size:quality(7,7,5),max:3,salt:7994,
       density:quality(2.7,2.05,1.25),inner:quality(10,8,5.8),outer:quality(16.2,13,9.3),
@@ -1884,7 +2177,7 @@ void main() {
     layer({kind:'SWARD',texture:distantAtlas,label:'outer meadow',size:quality(17,15,12),max:1,salt:48357,
       density:quality(5.52,4.62,3.8),inner:quality(56,44,32),outer:quality(78,66,50),
       start:quality(9,7,5),end:quality(20,15,12),scale:quality(.96,1.10,1.27),order:4},mat());
-    const clip=new T.Matrix4(),frustum=ctx.camera.isCamera?new T.Frustum():null;
+    const clip=new T.Matrix4(),lastClip=new T.Matrix4(),frustum=ctx.camera.isCamera?new T.Frustum():null;
     let time=0,px=Infinity,pz=Infinity,revision=ctx.viewRevision;
     function update(dt,t) {
       time=Number.isFinite(t)?t:time+(Number.isFinite(dt)?dt:0);
@@ -1899,9 +2192,11 @@ void main() {
       if(frustum) {
         ctx.camera.updateMatrixWorld();
         clip.multiplyMatrices(ctx.camera.projectionMatrix,ctx.camera.matrixWorldInverse);
+        if(!jump && !stream.stats.loaded && clip.equals(lastClip))return;
         frustum.setFromProjectionMatrix(clip);
+        lastClip.copy(clip);
       }
-      for(const layer of layers) layer.cull(x,z,frustum);
+      for(const layer of layers) layer.cull(x,z,frustum,jump);
     }
     update(0,0);
     function dispose() {

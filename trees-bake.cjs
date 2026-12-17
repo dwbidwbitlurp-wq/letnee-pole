@@ -18,7 +18,7 @@ function option(name,otherwise=null){ return args.find(s=>s.startsWith('--'+name
 const tmp=path.resolve(option('output',path.join(os.tmpdir(),'trees-draft')));
 fs.mkdirSync(tmp,{recursive:true});
 const layers=option('layer','leaflets,bunch,visibility,crown,bark,tissue').split(',');
-const topics={leaflets:[32,6,8,4],leaf:[8,3,4,2],spray:[16,2,4,4],bunch:[16,1,4,4],crown:[16,0,4,4],view:[1,4,1,1]};
+const topics={leaflets:[64,6,8,8],leaf:[8,3,4,2],spray:[16,2,4,4],bunch:[16,1,4,4],crown:[16,0,4,4],view:[1,4,1,1]};
 const tiers={leaflets:[160,224,256],leaf:[384,448,512],spray:[320,384,512],bunch:[192,320,384],crown:[256,384,448],view:[450,640,768]};
 function compile(){
   const bin=path.resolve(tmp,'trees-ray'),src=path.resolve(__dirname,'trees-ray.cpp');
@@ -41,7 +41,7 @@ function entity(a,b,c,kind,tint,extra1,extra2,extra3){
 }
 const zero=[0,0,0];
 function wood(a,b,r,s,ord=1,tone=1){entity(a,minus(b,a),zero,-1,tone,r,s,ord);}
-const shoots=Array.from({length:8},(_,k)=>Array.from({length:9},(_,v)=>makeSprig(k,v)));
+const shoots=Array.from({length:8},(_,k)=>Array.from({length:10},(_,v)=>makeSprig(k,v)));
 function shoot(type,t,variant){
   const sg=shoots[type][variant];
   for(const w of sg.twig)wood(sprayPoint(t,w.p),sprayPoint(t,w.q),w.r*t.l,w.s*t.l,4,.78+.31*t.tone);
@@ -54,7 +54,7 @@ function model(index) {
   const shape=treeSkeleton(index);
   for(const w of shape.wood)for(let k=1;k<w.pts.length;k++)
     wood(w.pts[k-1],w.pts[k],w.widths[k-1],w.widths[k],w.order,1);
-  for(const s of shape.sprays) shoot(shape.type,s,s.atlas===8?8:s.atlas%4);
+  for(const s of shape.sprays) shoot(shape.type,s,s.atlas>=8?s.atlas:s.atlas%4+(shape.shrub?4:0));
   return shape;
 }
 function makeLayer(layer,i){
@@ -69,18 +69,32 @@ function makeLayer(layer,i){
     return [0,.498,0,1.119,1.064];
   }
   if(layer==='bunch'){
-    const R=rand(3641+i*31);
-    // Occluded inner twigs plus sparse outer silhouettes. Cards are paired
-    // around each branch, not oriented into a single always-facing plane.
-    const count=Math.floor(R(7.7,12.4));
+    // At the bough scale the outer organs still form a domed fan. Short
+    // sprays bend down around the shell rather than projecting upwards like
+    // needles. The side and top plates use the same measured leaf anatomy.
+    const R=rand(3641+i*31),yaw=R(-3.14,3.14);
+    const count=7+(i%3===0?1:0);
+    const foot=[0,-.331,0],core=[R(-.094,.088),R(-.08,.04),R(-.12,.13)];
+    wood(foot,core,.011,.0061,3);
     for(let k=0;k<count;k++){
-      const a=2.39996323*k+R(-.44,.44),d=R(.28,.65);
-      const dir=unit([Math.cos(a)*d,.17+.39*R(),Math.sin(a)*d]);
-      const p=add([0,-.28,0],dir,R(.05,.26));
-      const X=unit(cross(dir,[0,1,0])),side=unit(add(X,cross(X,dir),R(-1.45,1.45)));
-      const l=R(.58,.93);
-      wood([0,-.37,0],p,.006,.003,3);
-      shoot(kind,{p,dir,side,l,width:l*.82,tone:R(.78,1.22)},k%2);
+      const a=yaw+2.39996323*k+R(-.33,.33);
+      const age=(k+.5)/count;
+      const d=(.22+(.98-age)*0.536)*R(.76,1.02);
+      const sway=R(-.096,.089);
+      const tip=[Math.cos(a)*d,.139+.395*age+sway,Math.sin(a)*d];
+      const elbow=add(mid(core,tip,.61),[R(-.061,.056),R(.016,.11),R(-.058,.061)]);
+      wood(core,elbow,.0057,.003,3);wood(elbow,tip,.003,.0019,3);
+      const n=k%3===1?4:3;
+      for(let j=0;j<n;j++){
+        const turn=a+(j===0?0:j===1?.96:j===2?-1.31:2.31)+R(-.49,.47);
+        const rise=(age-.45)*.4+R(-.64,.21)+(j===0?0.139:j===2?-.12:.05);
+        const dir=unit([Math.cos(turn),rise,Math.sin(turn)]);
+        const meet=R(.099,1.05),p=mid(elbow,tip,meet);
+        const X=unit(cross(dir,[0,1,0])),side=unit(add(X,cross(X,dir),R(-2.01,1.73)));
+        const l=R(0.35,0.49)*(1.13-.27*age);
+        const tint=(.88+.23*age)*R(.87,1.13);
+        shoot(kind,{p,dir,side,l,width:l*R(.68,.99),tone:tint},(j+k+i)%4);
+      }
     }
     return [0,.217,0,2.17,1.55];
   }
@@ -118,9 +132,9 @@ async function bakeVisibility(){
   const scene=path.resolve(tmp,'treeModel.bin');
   const sites=path.resolve(tmp,'probes.bin'), result=path.resolve(tmp,'probes.light');
   const sets=[];
-  for(let i=0;i<8;i++){
+  for(let i=0;i<17;i++){
     cursor=0;
-    const shape=model(i);
+    const shape=model(i<8?i:i+8);
     fs.writeFileSync(scene,Buffer.from(buf.buffer,0,cursor*4));
     let v=new Float32Array(shape.sprays.length*9),p=0;
     for(const spray of shape.sprays) {

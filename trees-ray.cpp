@@ -314,7 +314,7 @@ V light(const Scene&scene,const Ray&r,Hit h,int mode,int rays,RNG&rng){
     skyvis+=exposure(scene,p,d,h.prim,9.f);
   }
   skyvis=rays?skyvis/rays:sat(.48f+p.y*.021f);
-  float level=(mode==1?.31f:.012f)+(mode==1?.63f:.357f)*skyvis;
+  float level=(mode==1?.204f:.012f)+(mode==1?.722f:.357f)*skyvis;
   V ambient=V(.78f,.91f,1.22f)*(level*(.65f+.26f*n.y));
   ambient+=V(.002f,.005f,.0015f)*sat(1.f-n.y);
   const V sun=mode==1?unit(V(-.68f,.78f,.42f)):SUN;
@@ -329,7 +329,7 @@ V light(const Scene&scene,const Ray&r,Hit h,int mode,int rays,RNG&rng){
     V halfv=unit(sun-r.d);
     float glint=powf(sat(dot(n,halfv)),68.f);
     float sheen=square(1.f-sat(-dot(r.d,n)));
-    out+=V(.78f,.85f,.86f)*((.41f+.54f*sheen)*glint*direct*s.cuticle);
+    out+=(mode==1?V(1.05f,1.02f,.86f):V(.78f,.85f,.86f))*((.41f+.54f*sheen)*glint*direct*s.cuticle);
     out+=V(.011f,.025f,.039f)*(skyvis*sheen);
   }
   return out;

@@ -245,13 +245,13 @@
                   : field[off+nx+1]*(u+v-1)+tr*(1-v)+bl*(1-u);
   }
   const near = (x,z) => (x>=x0 && x<x1 && z>=z0 && z<z1);
-  let apron = null;
+  let landform = null;
   function ground(x,z) { return near(x,z)?sample(H,x,z):relief(x,z)-origin; }
   function height(x,z) {
     if (near(x,z)) return sample(H,x,z);
-    if (apron) {
-      for (let k=1; k<apron.length; ++k) {
-        const r = apron[k];
+    if (landform) {
+      for (let k=1; k<landform.length; ++k) {
+        const r = landform[k];
         if (x>=r.x && x<r.xEnd && z>=r.z && z<r.zEnd) return heightOnStrip(r,x,z);
       }
     }
@@ -286,7 +286,15 @@
     return h;
   }
 
+  // Geometry is immutable across changes of graphics quality. Keep only the
+  // typed surface data and the compact CPU directory, never a scene or GPU
+  // object. Every rebuilt view gets independent indices, occlusion state and
+  // tree shade, so a context reset cannot inherit stale draw ranges.
   function strips() {
+    if(!landform)landform=createStrips().map(sampleStrip);
+    return landform.map(r=>({...r}));
+  }
+  function createStrips() {
     const result=[];
     function strip(x,z,xEnd,zEnd,pitch,edge=0,first=0,count=0) {
       const cols=1+(xEnd-x)/pitch, rows=1+(zEnd-z)/pitch;
@@ -308,13 +316,21 @@
     return result;
   }
 
-  function meshStrip(T,r,parent,material) {
+  // A single, stable record shared by terrain, sward and swept subplots.
+  // Caching a conservative visibility decision never changes its layout.
+  function prism(x,y,z,dx,dz,hx,hy,hz) {
+    return {x,y,z,dx,dz,hx,hy,hz,occlusionEpoch:0,occluded:false,data:null,end:0};
+  }
+  function sampleStrip(r) {
     const {cols, rows, pitch, count, mid, first, edge, elev} = r;
-    const n=mid+count, pos=new Float32Array(n*3);
+    const n=mid+count, pos=new Float32Array(n*3),parts=[];
     const biome=new Uint8Array(n*4), normal=new Int16Array(n*3);
     // One byte of biome data each for woodland, humidity, erosion and shadows.
     function emit(k,x,z) {
-      const h=ground(x,z), f=visibleForest(x,z), wm=humidity(x,z);
+      const core=pitch===STEP&&x<x1&&z<z1;
+      const h=core?H[k]:ground(x,z);
+      const f=core?F[k]*(1-clearing(x,z)):visibleForest(x,z);
+      const wm=core?W[k]:humidity(x,z);
       const j=k*3, t=k*4;
       pos[j]=x; pos[j+2]=z;
       elev[k]=h;
@@ -327,7 +343,7 @@
       pos[j+1]=h+crown;
       biome[t] = Math.round(f*255);
       biome[t+1] = Math.round(wm*255);
-      biome[t+2] = r2<650*650 ? Math.round(bare(x,z)*255) : 0;
+      biome[t+2] = r2<650*650 ? Math.round((core?B[k]:bare(x,z))*255) : 0;
       let canopyShadow=0;
       if(f<.95 && r2>315*315 && r2<1290*1290) {
         // Approximate penumbrae for the grassy openings beyond the live
@@ -367,14 +383,9 @@
       emit(k,(pos[p*3]+pos[q*3])*.5,(pos[p*3+2]+pos[q*3+2])*.5);
       for(let d=0; d<3; d++) normal[k*3+d]=(normal[p*3+d]+normal[q*3+d])/2;
     }
-    const xyz=new T.BufferAttribute(pos,3);
-    const normals=new T.BufferAttribute(normal,3,true);
-    const environment=r.environment=new T.BufferAttribute(biome,4,true);
-    const axes=r.positions=xyz;
     // Partition for independent frustum rejection without repeating vertices.
     const corners=(cols-1)*(rows-1)*6 + count*3;
     const obj=n>65535 ? new Uint32Array(corners) : new Uint16Array(corners);
-    const indices=new T.BufferAttribute(new obj.constructor(corners),1).setUsage(T.DynamicDrawUsage);
     const step=64,sub=8;
     let at=0;
     for(let iz=0; iz<rows-1; iz+=step) for(let ix=0; ix<cols-1; ix+=step) {
@@ -385,31 +396,31 @@
       for(let tZ=top;tZ<bottom;tZ+=sub) for(let tX=left;tX<right;tX+=sub) {
         const aX=min(right,tX+sub),aZ=min(bottom,tZ+sub);
         const firstIndex=at;
-        for(let j=tZ;j<aZ;j++)for(let i=tX;i<aX;i++){
-          const a=i+j*cols, b=a+cols, c=a+1, d=b+1;
-          const t=(horizontal?i:j)-first;
-          const split = t>=0 && t<count;
-          const m=mid+t;
-          if(split && edge===NORTH && j===0) {
-            obj[at++]=a;obj[at++]=b;obj[at++]=m;
-            obj[at++]=m;obj[at++]=b;obj[at++]=c;
-          } else if(split && edge===WEST && i===0) {
-            obj[at++]=a;obj[at++]=m;obj[at++]=c;
-            obj[at++]=m;obj[at++]=b;obj[at++]=c;
-          } else {
-            obj[at++]=a;obj[at++]=b;obj[at++]=c;
+          for(let j=tZ;j<aZ;j++)for(let i=tX;i<aX;i++){
+            const a=i+j*cols, b=a+cols, c=a+1, d=b+1;
+            const t=(horizontal?i:j)-first;
+            const split = t>=0 && t<count;
+            const m=mid+t;
+            if(split && edge===NORTH && j===0) {
+              obj[at++]=a;obj[at++]=b;obj[at++]=m;
+              obj[at++]=m;obj[at++]=b;obj[at++]=c;
+            } else if(split && edge===WEST && i===0) {
+              obj[at++]=a;obj[at++]=m;obj[at++]=c;
+              obj[at++]=m;obj[at++]=b;obj[at++]=c;
+            } else {
+              obj[at++]=a;obj[at++]=b;obj[at++]=c;
+            }
+            if(split && edge===SOUTH && j===rows-2) {
+              obj[at++]=b;obj[at++]=m;obj[at++]=c;
+              obj[at++]=m;obj[at++]=d;obj[at++]=c;
+            } else if(split && edge===EAST && i===cols-2) {
+              obj[at++]=b;obj[at++]=d;obj[at++]=m;
+              obj[at++]=b;obj[at++]=m;obj[at++]=c;
+            } else {
+              obj[at++]=b;obj[at++]=d;obj[at++]=c;
+            }
           }
-          if(split && edge===SOUTH && j===rows-2) {
-            obj[at++]=b;obj[at++]=m;obj[at++]=c;
-            obj[at++]=m;obj[at++]=d;obj[at++]=c;
-          } else if(split && edge===EAST && i===cols-2) {
-            obj[at++]=b;obj[at++]=d;obj[at++]=m;
-            obj[at++]=b;obj[at++]=m;obj[at++]=c;
-          } else {
-            obj[at++]=b;obj[at++]=d;obj[at++]=c;
-          }
-          }
-          const hx=(aX-tX)*pitch*.5,hz=(aZ-tZ)*pitch*.5;
+        const hx=(aX-tX)*pitch*.5,hz=(aZ-tZ)*pitch*.5;
         const x=r.x+tX*pitch+hx,z=r.z+tZ*pitch+hz;
         const tl=pos[(tZ*cols+tX)*3+1],tr=pos[(tZ*cols+aX)*3+1];
         const bl=pos[(aZ*cols+tX)*3+1],br=pos[(aZ*cols+aX)*3+1];
@@ -421,29 +432,49 @@
           lo=min(lo,a);hi=max(hi,a);
           y0=min(y0,y);y1=max(y1,y);
         }
-        tiles.push({x,y:(lo+hi)*.5,z,dx,dz,hx:hx+.04,hz:hz+.04,hy:(hi-lo)*.5+.04,
-                    data:obj.subarray(firstIndex,at)});
+        const tile=prism(x,(lo+hi)*.5,z,dx,dz,hx+.04,(hi-lo)*.5+.04,hz+.04);
+        tile.data=obj.subarray(firstIndex,at);
+        tiles.push(tile);
       }
+      const leftX=r.x+left*pitch,topZ=r.z+top*pitch;
+      const rightX=r.x+right*pitch,bottomZ=r.z+bottom*pitch;
+      parts.push({start,count:at-start,tiles,leftX,topZ,rightX,bottomZ,y0,y1});
+    }
+    if(at!==corners)throw new Error('Unclosed terrain transition');
+    r.shape={pos,normal,biome,obj,parts};
+    return r;
+  }
+
+  function meshStrip(T,r,parent,material) {
+    const {pos,normal,biome,obj,parts}=r.shape;
+    const axes=r.positions=new T.BufferAttribute(pos,3);
+    const normals=new T.BufferAttribute(normal,3,true);
+    const environment=r.environment=new T.BufferAttribute(biome.slice(),4,true);
+    const indices=new T.BufferAttribute(obj.slice(),1).setUsage(T.DynamicDrawUsage);
+    for(const block of parts) {
+      const tiles=block.tiles.map(s=>{
+        const tile=prism(s.x,s.y,s.z,s.dx,s.dz,s.hx,s.hy,s.hz);
+        tile.data=s.data;
+        return tile;
+      });
       const g=new T.BufferGeometry();
       g.setAttribute('position',axes);
       g.setAttribute('normal',normals);
       g.setAttribute('groundClass',environment);
       g.setIndex(indices);
-      g.setDrawRange(start,at-start);
+      g.setDrawRange(block.start,block.count);
       const pad=.04;
       g.boundingBox=new T.Box3(
-        new T.Vector3(r.x+left*pitch,y0-pad,r.z+top*pitch),
-        new T.Vector3(r.x+right*pitch,y1+pad,r.z+bottom*pitch));
+        new T.Vector3(block.leftX,block.y0-pad,block.topZ),
+        new T.Vector3(block.rightX,block.y1+pad,block.bottomZ));
       g.boundingSphere=g.boundingBox.getBoundingSphere(new T.Sphere());
       const part=new T.Mesh(g,material);
-      part.name='Field / '+pitch+' m';
-      part.fieldBlock={start,tiles,a:0,b:0};
+      part.name='Field / '+r.pitch+' m';
+      part.fieldBlock={start:block.start,tiles,a:0,b:0};
       part.receiveShadow=true;
       part.matrixAutoUpdate=false;
       parent.add(part);
     }
-    indices.array.set(obj);
-    if(at!==corners) throw new Error('Unclosed terrain transition');
   }
 
   // Test the plane support function of an inclined box, not just its AABB.
@@ -459,13 +490,164 @@
     }
     return true;
   }
-  function clipGround(mesh,clip) {
+  // A conservative horizon from the real, opaque ground in the walking area.
+  // For each world axis (both signs), store the *lowest* elevation visible
+  // across a short interval on a grid line. A candidate is rejected only if
+  // every ray toward its entire swept box passes below an earlier ground row.
+  // This is geometry, not feedback from the previous frame: rapid turns and
+  // jumps cannot reveal stale tiles. No leaf, trunk or alpha card occludes.
+  function landHorizon(grid,ctx) {
+    const half=36, scale=24, bins=half*2;
+    const steps=[10,20,38,72,126,207,313,440];
+    // Run cuts along genuine mesh edges. Never use a split seam itself;
+    // a line one cell away is linear between the regular vertices again.
+    const extra=[[],[],[],[]];
+    function rowAt(r,east,coord,save,first) {
+      const along=east?(coord-r.x)/r.pitch:(coord-r.z)/r.pitch;
+      const start=east?along:along*r.cols;
+      const inc=east?r.cols:1;
+      const n=east?r.rows:r.cols;
+      const vertices=r.positions.array;
+      for(let j=0;j<n;j++)
+        save[first+j]=vertices[3*(start+j*inc)+1];
+    }
+    for(let i=1;i<grid.length;i+=4) {
+      const a=grid[i],b=grid[i+1],w=grid[i+2],e=grid[i+3];
+      const width=a.rows-1, pitch=a.pitch;
+      for(const ratio of [.16,.46,.78]) {
+        const d=max(1,min(width-1,Math.round(ratio*width)))*pitch;
+        for(let face=0;face<4;face++){
+          const EW=face<2, s=face===0?e:face===1?w:face===2?b:a;
+          const coord=face===0?e.x+d:face===1?w.xEnd-d:face===2?b.z+d:a.zEnd-d;
+          const line=new Float32Array(EW?w.rows+width*2:a.cols);
+          rowAt(s,EW,coord,line,EW?width:0);
+          if(EW) {
+            rowAt(a,true,coord,line,0);
+            rowAt(b,true,coord,line,width+w.rows-1);
+          }
+          extra[face].push({coord,pitch,from:EW?a.z:a.x,line});
+        }
+      }
+    }
+    const levels=steps.length+extra[0].length;
+    const walls=Array.from({length:4},()=>({
+      count:0,depth:new Float32Array(levels),
+      slope:new Float32Array(levels*bins)
+    }));
+    // Reuse a conservative range across tiny steps, head bob and turns.
+    // The projected observer rectangle widens every sampled row on both
+    // sides and lowers its slope. The test prism expands by the same amounts.
+    const motion=0.39, bob=0.13;
+    let epoch=0, homeX=Infinity,homeY=Infinity,homeZ=Infinity;
+    let ex=Infinity,ey=Infinity,ez=Infinity,active=false;
+    function write(wall,level,d,across,pitch,heights,base,width,inc) {
+      // The ground is exactly linear between adjacent vertices of each row.
+      // Bounding each interval therefore needs only its two endpoints and the
+      // intermediate vertices, even at shallow viewing angles.
+      wall.depth[level]=d+motion;
+      const angles=wall.slope,first=level*bins;
+      const up=1/(d+motion),down=1/(d-motion),stride=d/(pitch*scale);
+      const stretch=motion*(1.+half/scale)/pitch;
+      let x=across-half*stride;
+      for(let i=0;i<bins;i++) {
+        const left=x-stretch,end=x+stride+stretch;
+        let slope=level?angles[first+i-bins]:-999;
+        if(left>=0&&end<width-1) {
+          const a=left|0,b=end|0;
+          const start=base+a*inc, stop=base+b*inc;
+          const l=lerp(heights[start],heights[start+inc],left-a);
+          const r=lerp(heights[stop],heights[stop+inc],end-b);
+          let low=min(l,r);
+          for(let k=start+inc;k<=stop;k+=inc)low=min(low,heights[k]);
+          const dy=low-ey-bob-.055;
+          slope=max(slope,dy*(dy<0?down:up));
+        }
+        angles[first+i]=slope;
+        x+=stride;
+      }
+    }
+    function scan(face,along,across,sign,length,width,alongStride,sideStride) {
+      const wall=walls[face];
+      let level=0;
+      for(let j=0;j<steps.length;j++) {
+        const row=floor(along+.5+sign*steps[j]/STEP);
+        if(row<0||row>=length)break;
+        const d=(row-along)*STEP*sign;
+        write(wall,level++,d,across,STEP,H,row*alongStride,width,sideStride);
+      }
+      const profiles=extra[face];
+      for(let i=0;i<profiles.length;i++){
+        const a=profiles[i],d=(a.coord-(face<2?ex:ez))*sign;
+        const side=((face<2?ez:ex)-a.from)/a.pitch;
+        write(wall,level++,d,side,a.pitch,a.line,0,a.line.length,1);
+      }
+      wall.count=level;
+    }
+    function refresh(eye) {
+      if(eye.x===ex&&eye.y===ey&&eye.z===ez)return;
+      ex=eye.x;ey=eye.y;ez=eye.z;
+      active=near(ex,ez)&&ey>height(ex,ez)+.36;
+      if(!active)return;
+      if(abs(ex-homeX)<=motion&&abs(ey-homeY)<=bob&&abs(ez-homeZ)<=motion)return;
+      homeX=ex;homeY=ey;homeZ=ez;epoch++;
+      const a=(ex-x0)/STEP,b=(ez-z0)/STEP;
+      scan(0,a,b, 1,nx,nz,1,nx);
+      scan(1,a,b,-1,nx,nz,1,nx);
+      scan(2,b,a, 1,nz,nx,nx,1);
+      scan(3,b,a,-1,nz,nx,nx,1);
+    }
+    function buried(p) {
+      if(!active)return false;
+      if(p.occlusionEpoch!==epoch) {
+        p.occlusionEpoch=epoch; p.occluded=test(p);
+      }
+      return p.occluded;
+    }
+    function test(p) {
+      const rx=p.x-homeX,rz=p.z-homeZ;
+      const east=abs(rx)>abs(rz),axial=east?rx:rz,side=east?rz:rx;
+      const ha=(east?p.hx:p.hz)+motion, hs=(east?p.hz:p.hx)+motion;
+      const d=abs(axial),front=d-ha,back=d+ha;
+      if(front<9)return false;
+      const side0=side-hs,side1=side+hs;
+      const lo=floor(half+scale*side0/(side0<0?front:back));
+      const hi=floor(half+scale*side1/(side1>0?front:back));
+      if(lo<0||hi>=bins)return false;
+      const wall=walls[(east?0:2)+(axial<0?1:0)];
+      let level=wall.count-1;
+      while(level>=0&&wall.depth[level]>=front-.06)level--;
+      if(level<0)return false;
+      const y=p.y-homeY+p.hy+bob+abs(east?p.dz:p.dx)*hs;
+      const tilt=(east?p.dx:p.dz)*(axial<0?-ha:ha);
+      const above=max((y-tilt)/front,(y+tilt)/back)+.00003;
+      const start=bins*level;
+      for(let k=start+lo;k<=start+hi;k++)
+        if(above>=wall.slope[k])return false;
+      return true;
+    }
+    // Main-camera only. A complete world-space swept box is required.
+    // A changed pose before update, an invalid bound or an uninitialised
+    // horizon is treated as visible, not as evidence of occlusion.
+    const bounds=prism(0,0,0,0,0,0,0,0);
+    function occluded(center,halfExtent) {
+      const eye=ctx.camera?.position;
+      if(!active||!eye||eye.x!==ex||eye.y!==ey||eye.z!==ez)return false;
+      if(!center||!halfExtent||!(halfExtent.x>=0&&halfExtent.y>=0&&halfExtent.z>=0)
+           ||!Number.isFinite(center.x+center.y+center.z+
+              halfExtent.x+halfExtent.y+halfExtent.z))return false;
+      bounds.x=center.x; bounds.y=center.y; bounds.z=center.z;
+      bounds.hx=halfExtent.x; bounds.hy=halfExtent.y; bounds.hz=halfExtent.z;
+      return test(bounds);
+    }
+    return {refresh,buried,occluded};
+  }
+  function clipGround(mesh,clip,horizon) {
     const g=mesh.geometry, block=mesh.fieldBlock;
     if(!clip.intersectsBox(g.boundingBox)) { mesh.visible=false;return; }
     let mask0=0,mask1=0;
     const tiles=block.tiles;
     for(let j=0;j<tiles.length;j++){
-      if(!prismInView(clip.planes,tiles[j]))continue;
+      if(!prismInView(clip.planes,tiles[j])||horizon.buried(tiles[j]))continue;
       if(j<32)mask0|=1<<j;else mask1|=1<<(j-32);
     }
     mesh.visible=!!(mask0||mask1);
@@ -722,6 +904,12 @@
       gColour*=mix(vec3(1.),textureGain,gScans*gClear)*pLight;
       gColour*=1.+(.53*(veins-.47)+micro)*gClear;
       gColour+=vec3(.029,.021,.013)*grit*gClear*(.33+.67*gPatch);
+      // In shade the scan reads as damp umber rather than red chalk.
+      // Keep the fine variation between moss and exposed mineral grains.
+      vec3 humus=gColour*vec3(.987,1.048,.762);
+      humus.g+=max(0.,humus.r-humus.g)*.242;
+      humus.b-=max(0.,humus.b-.61*humus.g)*.67;
+      gColour=mix(gColour,humus,gPatch*(1.-smoothstep(3.,11.,gd)));
       #ifdef RELIEF_NORMALS
         vec2 n0=texture2D(gLeafN,uv0).xy*2.-vec2(1.);
         vec2 n1=texture2D(gSoilN,uv1).xy*2.-vec2(1.079,1.072);
@@ -1013,6 +1201,12 @@
 
   function fringe(ctx,land) {
     const T=ctx.THREE, small=ctx.quality==='low'||ctx.mobile;
+    // Match the footprint of the individual grass layer at every quality.
+    const low=ctx.quality==='low'||(!ctx.quality&&ctx.mobile);
+    const mid=!low&&(ctx.quality==='medium'||ctx.mobile);
+    const scale=ctx.grassBudget?.outerScale;
+    const reach=Number.isFinite(scale)?max(.8,min(1.25,scale)):1;
+    const start=(low?28:mid?34:40)*reach,full=(low?48:mid?58:70)*reach;
     const strokes=makeFringeTexture(T);
     strokes.anisotropy=min(3,ctx.renderer?.capabilities?.getMaxAnisotropy?.()||1);
     const group=new T.Group();
@@ -1023,7 +1217,7 @@
         ...T.UniformsUtils.clone(T.UniformsLib.fog),
         strokes:{value:strokes},
         gClock:land.uniforms.gClock, gWeather:land.uniforms.gWeather,
-        gBand:{value:small?new T.Vector4(28,48,141,175):new T.Vector4(40,70,181,223)},
+        gBand:{value:new T.Vector4(start,full,small?141:181,small?175:223)},
         gLight:{value:ctx.sunDirection||new T.Vector3(-.44,.69,-.57).normalize()}
       },
       vertexShader:fringeVertex,fragmentShader:fringeFragment,
@@ -1031,6 +1225,58 @@
     });
     const blocks=[], n=48, span=80;
     const step=span/n;
+    // The stems remain in their original, fixed draw order. A descending
+    // directory of small plots tells us where the last potentially visible
+    // instance lives. Shortening the prefix never uploads a new instance array
+    // and never reorders or dither-swaps the plants.
+    const sectorN=8, sectorSize=span/sectorN;
+    function sectors(X,Z,source,blade,membership,count) {
+      const result=new Array(sectorN*sectorN);
+      const half=sectorSize*.5;
+      for(let j=0;j<count;j++){
+        const i=membership[j],k=j*4;
+        let s=result[i];
+        if(!s){
+          const x=X+sectorSize*(i%sectorN)+half;
+          const z=Z+sectorSize*floor(i/sectorN)+half;
+          result[i]=s={x,z,dx:0,dz:0,hx:half+1.6,hz:half+1.6,n:0,
+              lo:Infinity,hi:-Infinity,y:0,hy:0,end:0};
+        }
+        s.n++;s.end=j+1;s.dx+=blade[k];s.dz+=blade[k+1];
+      }
+      const list=result.filter(Boolean).sort((a,b)=>b.end-a.end);
+      for(const s of list) { s.dx/=s.n;s.dz/=s.n; }
+      for(let j=0;j<count;j++){
+        const s=result[membership[j]],k=j*4;
+        const u=blade[k]-s.dx,v=blade[k+1]-s.dz;
+        const y=source[k+1]-s.dx*(source[k]-s.x)-s.dz*(source[k+2]-s.z);
+        const pad=blade[k+2]*.5*Math.sqrt(u*u+v*v)+abs(s.dx+.34*s.dz)*.09+.041;
+        s.lo=min(s.lo,y-pad);s.hi=max(s.hi,y+source[k+3]+pad);
+      }
+      for(let j=0;j<list.length;j++){
+        const s=list[j];
+        const p=prism(s.x,(s.lo+s.hi)*.5,s.z,s.dx,s.dz,s.hx,(s.hi-s.lo)*.5,s.hz);
+        p.end=s.end; list[j]=p;
+      }
+      return list;
+    }
+    const minRoot=mat.uniforms.gBand.value.x-.05,maxRoot=mat.uniforms.gBand.value.w+.05;
+    function lastVisible(eye,frustum,horizon,list) {
+      const half=sectorSize*.5+.32;
+      for(let k=0;k<list.length;k++){
+        const s=list[k], u=abs(eye.x-s.x),v=abs(eye.z-s.z);
+        const a=max(0,u-half),b=max(0,v-half);
+        if(a*a+b*b>maxRoot*maxRoot)continue;
+        if(u<minRoot&&v<minRoot){
+          const h=abs(eye.y-s.y)+s.hy+half*(abs(s.dx)+abs(s.dz));
+          if((u+half)*(u+half)+(v+half)*(v+half)+h*h<minRoot*minRoot)continue;
+        }
+        if(!frustum||(prismInView(frustum.planes,s)&&!horizon.buried(s)))
+          return s.end;
+      }
+      return 0;
+    }
+    const membership=new Uint8Array(n*n);
     const qa=new T.Float32BufferAttribute([-.5,0,0,.5,0,0,.5,1,0,-.5,1,0],3);
     const qi=new T.Uint16BufferAttribute([0,1,2,2,3,0],1);
     // A jittered, stable field in compact culling groups. Far-frustum clumps
@@ -1061,6 +1307,7 @@
         pigments[r+1]=Math.round(127.5+127.5*hash(a-202,b+221));
         pigments[r+2]=Math.round(127.5+127.5*hash(a+49,b+317));
         pigments[r+3]=Math.round(141*f);
+        membership[count]=floor(v*sectorN/n)*sectorN+floor(u*sectorN/n);
         count++;
       }
       if(!count)continue;
@@ -1092,21 +1339,27 @@
         const pad=blades[f+2]*.5*Math.sqrt(u*u+v*v)+abs(dx+.34*dz)*.09+.04;
         lo=min(lo,y-pad);hi=max(hi,y+origins[f+3]+pad);
       }
-      const prism={x:cx,z:cz,y:(lo+hi)*.5,hx:span*.5+3,hz:span*.5+3,
-                   hy:(hi-lo)*.5,dx,dz};
-      blocks.push({mesh,shoot,tint,x:cx,z:cz,prism});
+      const box=prism(cx,(lo+hi)*.5,cz,dx,dz,span*.5+3,(hi-lo)*.5,span*.5+3);
+      const list=sectors(X,Z,origins,blades,membership,count);
+      blocks.push({mesh,shoot,tint,x:cx,z:cz,prism:box,list});
     }
     ctx.scene.add(group);
     let lit=false;
     const radius=mat.uniforms.gBand.value.w+span*.71+2;
-    function update(frustum) {
+    function update(frustum,horizon,changed) {
       if(!ctx.camera)return;
       const eye=ctx.camera.position;
       const relight=!lit&&typeof ctx.treeShade==='function';
-      for(const{mesh,shoot,tint,x,z,prism} of blocks) {
+      if(!changed&&!relight)return;
+      for(const{mesh,shoot,tint,x,z,prism,list} of blocks) {
         const dx=eye.x-x,dz=eye.z-z;
         mesh.visible=dx*dx+dz*dz<radius*radius &&
-                    (!frustum||prismInView(frustum.planes,prism));
+                    (!frustum||(prismInView(frustum.planes,prism)&&!horizon.buried(prism)));
+        if(mesh.visible){
+          const limit=lastVisible(eye,frustum,horizon,list);
+          mesh.geometry.instanceCount=limit;
+          mesh.visible=limit>0;
+        }
         if(!relight)continue;
         const p=shoot.array,c=tint.array;
         for(let j=0;j<p.length;j+=4)
@@ -1179,6 +1432,8 @@
             float speck=smoothstep(.47,.85,mottles.r+.19*mottles.g);
             diffuseColor.rgb*=1.+grain+highlight*nearVein*.78+dryEdge*.12;
             diffuseColor.rgb*=mix(vec3(1.),vec3(.56,.38,.26),speck);
+            float tooth=abs(fract(t*13.72+phase+side*.37)-.5);
+            if(side>1.-nearVein*(.019+.115*tooth))discard;
             if(side>.61 && mottles.r+flecks.r*.23>.895)discard;
           } else if(vScuff.z<1.5) {
             vec2 seam=vec2(vScuff.x*.175,vScuff.y*.031);
@@ -1200,7 +1455,7 @@
 
     // Soft, small contact shadows below the sun shadow map's texel size.
     const soft=new T.MeshBasicMaterial({
-      color:0x0b0907,transparent:true,opacity:.64,depthWrite:false,
+      color:0x0c0906,transparent:true,opacity:.71,depthWrite:false,
       side:T.DoubleSide, polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1
     });
     soft.name='Fine litter / soil contact';
@@ -1222,7 +1477,7 @@
         `).replace('#include <color_fragment>',`
           #include <color_fragment>
           float contact=max(0.,1.0-dot(vImprint.xy,vImprint.xy));
-          diffuseColor.a*=contact*contact*vImprint.z;
+          diffuseColor.a*=contact*(.57+.43*contact)*vImprint.z;
         `);
     };
     return {sunlit,soft};
@@ -1250,7 +1505,7 @@
     }
     h.setAttribute('position',dynamic(new Float32Array(n*12),3));
     h.setAttribute('uv',new T.BufferAttribute(uv,2));
-    h.setIndex(new T.BufferAttribute(indices,1));
+    h.setIndex(dynamic(indices,1));
     g.boundingSphere=h.boundingSphere=new T.Sphere();
     g.boundingBox=h.boundingBox=new T.Box3();
     const solid=new T.Mesh(g,materials.sunlit);
@@ -1258,7 +1513,8 @@
     solid.receiveShadow=true; solid.matrixAutoUpdate=false;
     const shade=new T.Mesh(h,materials.soft);
     shade.name='Soil penumbra';shade.matrixAutoUpdate=false;
-    return {solid,shade};
+    return {solid,shade,items:new Float32Array(n*8),count:0,
+            source:new Uint16Array(g.index.count),retain:new Uint8Array(n),sinks:new Uint8Array(n),dirty:true};
   }
 
   function windfallNormals(p,i,N,vertices,indices){
@@ -1285,6 +1541,87 @@
     attribute.needsUpdate=true;
   }
 
+  // A leaf triangle may straddle a diagonal in the terrain. Its height over
+  // that crease is bounded by the range of the two surface derivatives.
+  // Subtracting the mid-slope plane leaves a residual Lipschitz bound in X
+  // and Z. The same bound holds for every convex blend of its three vertices.
+  function creaseBound(a,c,d,f) {
+    if(!near(a,c)||!near(d,f))return Infinity;
+    const left=floor((a-x0)/STEP),right=floor((d-x0)/STEP);
+    const top=floor((c-z0)/STEP),bottom=floor((f-z0)/STEP);
+    let u0=Infinity,u1=-Infinity,v0=Infinity,v1=-Infinity;
+    for(let j=top;j<=bottom;j++)for(let i=left;i<=right;i++) {
+      const k=j*nx+i,h0=H[k],h1=H[k+1],h2=H[k+nx],h3=H[k+nx+1];
+      u0=min(u0,h1-h0,h3-h2);u1=max(u1,h1-h0,h3-h2);
+      v0=min(v0,h2-h0,h3-h1);v1=max(v1,h2-h0,h3-h1);
+    }
+    return ((u1-u0)*(d-a)+(v1-v0)*(f-c))*.5/STEP;
+  }
+
+  // A leaf and its faint contact imprint always travel as one indivisible
+  // item. Keep the original index order, pruning only off-screen pairs.
+  function windfallBound(cell,k,first,last,p,begin,end,ao,shadow,peak) {
+    let a=Infinity,b=Infinity,c=Infinity,d=-Infinity,e=-Infinity,f=-Infinity;
+    for(let i=begin*3;i<end*3;i+=3) {
+      const x=p[i],y=p[i+1],z=p[i+2];
+      a=min(a,x);b=min(b,y);c=min(c,z);d=max(d,x);e=max(e,y);f=max(f,z);
+    }
+    for(let i=shadow-12;i<shadow;i+=3) {
+      const x=ao[i],y=ao[i+1],z=ao[i+2];
+      a=min(a,x);b=min(b,y);c=min(c,z);d=max(d,x);e=max(e,y);f=max(f,z);
+    }
+    // At 5.32 m the shader moves solid fragments down >67 mm and the
+    // contact has fully faded. Never assume a buried object if the crease
+    // or the raised tip could still place it within 4 mm of the surface.
+    cell.sinks[k]=peak+creaseBound(a,c,d,f)<.063?1:0;
+    // Include the complete vertex shader's vertical burial excursion.
+    b-=.085;
+    const t=cell.items,k8=k*8;
+    t[k8]=(a+d)*.5;t[k8+1]=(b+e)*.5;t[k8+2]=(c+f)*.5;
+    t[k8+3]=(d-a)*.5+.004;t[k8+4]=(e-b)*.5+.004;t[k8+5]=(f-c)*.5+.004;
+    t[k8+6]=first;t[k8+7]=last;
+  }
+
+  function windfallClip(cell,clip,eye) {
+    const bounds=cell.items,show=cell.retain, count=cell.count;
+    const planes=clip?.planes;
+    let changed=false, mask=0;
+    for(let j=0,k=0;j<count;j++,k+=8) {
+      let inside=1;
+      if(planes) {
+        const x=bounds[k],y=bounds[k+1],z=bounds[k+2];
+        const hx=bounds[k+3],hy=bounds[k+4],hz=bounds[k+5];
+        if(cell.sinks[j]){
+          const u=max(0,abs(eye.x-x)-hx),v=max(0,abs(eye.y-y)-hy);
+          const w=max(0,abs(eye.z-z)-hz);
+          if(u*u+v*v+w*w>5.32*5.32)inside=0;
+        }
+        for(let l=0;inside&&l<6;l++){
+          const plane=planes[l],n=plane.normal;
+          const margin=abs(n.x)*hx+abs(n.y)*hy+abs(n.z)*hz;
+          if(n.x*x+n.y*y+n.z*z+plane.constant+margin<0){inside=0;break;}
+        }
+      }
+      if(show[j]!==inside){changed=true;show[j]=inside;}
+      mask+=inside;
+    }
+    if(!mask)return false;
+    if(!changed&&!cell.dirty)return true;
+    const g=cell.solid.geometry,h=cell.shade.geometry;
+    const full=cell.source,target=g.index.array,shadow=h.index.array;
+    let at=0,st=0;
+    for(let j=0;j<count;j++) {
+      if(!show[j])continue;
+      const start=bounds[j*8+6],stop=bounds[j*8+7];
+      for(let k=start;k<stop;k++)target[at++]=full[k];
+      const id=j*4;
+      shadow[st++]=id;shadow[st++]=id+2;shadow[st++]=id+1;
+      shadow[st++]=id+1;shadow[st++]=id+2;shadow[st++]=id+3;
+    }
+    dirtyPrefix(g.index,at);dirtyPrefix(h.index,st);
+    g.setDrawRange(0,at);h.setDrawRange(0,st);cell.dirty=false;
+    return true;
+  }
   function driftCell(ctx,ix,iz,materials,reuse) {
     const T=ctx.THREE, small=ctx.quality==='low'||ctx.mobile;
     const plot=(hash(ix+5201,iz-3357)*2147483647)|0;
@@ -1298,7 +1635,8 @@
     const g=cell.solid.geometry,h=cell.shade.geometry;
     const a=g.attributes;
     const p=a.position.array, c=a.color.array, t=a.litter.array;
-    const i=g.index.array,ao=h.attributes.position.array;
+    const i=cell.source,ao=h.attributes.position.array;
+    cell.count=0;cell.dirty=true;
     let vertices=0,indices=0,shadows=0;
     function face(a,b,c,d,e,f,g,h,j) {
       i[indices++]=a;i[indices++]=b;i[indices++]=c;
@@ -1308,8 +1646,9 @@
       }
     }
     const rgb=new T.Color();
-    let x,z,co,si,tone,kind,salt;
+    let x,z,co,si,tone,kind,salt,peak;
     const pt=(a,b,h,s,u,v)=>{
+      peak=max(peak,h);
       const X=x+a*co-b*si, Z=z+a*si+b*co;
       const n=vertices++,b3=3*n,b4=4*n;
       p[b3]=X;p[b3+1]=height(X,Z)+h;p[b3+2]=Z;
@@ -1318,11 +1657,15 @@
       c[b3]=min(65535,rgb.r*gain);c[b3+1]=min(65535,rgb.g*gain);c[b3+2]=min(65535,rgb.b*gain);
       return n;
     };
+    const light=ctx.sunDirection;
+    const projX=light?-light.x/max(.1,light.y):.638;
+    const projZ=light?-light.z/max(.1,light.y):.826;
     function imprint(xr,zr,bias) {
+      const lifted=max(.003,peak*.54);
       for(let j=0;j<4;j++) {
         const u=(j&1)?1:-1, v=(j&2)?1:-1;
         const a=u*xr,b=v*zr+bias;
-        const X=x+a*co-b*si+.003, Z=z+a*si+b*co+.004;
+        const X=x+a*co-b*si+lifted*projX, Z=z+a*si+b*co+lifted*projZ;
         ao[shadows++]=X;ao[shadows++]=height(X,Z)+.00085;ao[shadows++]=Z;
       }
     }
@@ -1432,17 +1775,17 @@
       salt=R();
       const value=R();
       kind=value<.11+.42*scar ? 2 : value>.84 ? 1 : 0;
+      const first=indices,begin=vertices;peak=0;
       if(kind===1)twig();else if(kind===2)pebble();else leaf();
+      windfallBound(cell,cell.count++,first,indices,p,begin,vertices,ao,shadows,peak);
     }
     windfallNormals(p,i,a.normal.array,vertices,indices);
     dirtyPrefix(a.position,3*vertices);
     dirtyPrefix(a.normal,3*vertices);
     dirtyPrefix(a.color,3*vertices);
     dirtyPrefix(a.litter,4*vertices);
-    dirtyPrefix(g.index,indices);
     dirtyPrefix(h.attributes.position,shadows);
-    g.setDrawRange(0,indices);
-    h.setDrawRange(0,shadows/2);
+    g.setDrawRange(0,0);h.setDrawRange(0,0);
     const cx=(ix+.5)*litterSize,cz=(iz+.5)*litterSize;
     let low=height(cx,cz),high=low;
     for(let k=1;k<3*vertices;k+=3){low=min(low,p[k]);high=max(high,p[k]);}
@@ -1471,10 +1814,11 @@
       const dz=max(0,abs(eye.z-item.midZ)-litterSize*.5);
       return dx*dx+dz*dz;
     }
-    function update(frustum){
+    function update(frustum,changed){
       if(!ctx.camera)return;
       const eye=ctx.camera.position;
       const X=floor(eye.x/litterSize),Z=floor(eye.z/litterSize);
+      if(!changed&&!jobs.length&&lastX===X&&lastZ===Z)return;
       if(lastX!==X||lastZ!==Z){
         jobs.length=0;
         for(const [key,item] of cells) {
@@ -1522,7 +1866,8 @@
       for(const item of cells.values())if(item.cell) {
         const d=distanceSq(item,eye);
         const geom=item.cell.solid.geometry;
-        const seen=d<33.7 && geom.drawRange.count>0 && (!frustum||frustum.intersectsBox(geom.boundingBox));
+        const seen=d<33.7 && item.cell.count>0 && (!frustum||frustum.intersectsBox(geom.boundingBox))
+                   && windfallClip(item.cell,frustum,eye);
         item.cell.solid.visible=seen;
         item.cell.shade.visible=seen&&d<29.3;
       }
@@ -1545,10 +1890,11 @@
     ground.name='Pasture / hillside contours';
     const land=surface(ctx), grid=strips();
     for(const strip of grid) meshStrip(T,strip,ground,land.material);
-    apron=grid;
     scene.add(ground);
     const sward=fringe(ctx,land), litter=debris(ctx,land);
     const clip=new T.Frustum(),vp=new T.Matrix4(),lastVP=new T.Matrix4();
+    const horizon=landHorizon(grid,ctx);
+    ctx.groundOccluded=horizon.occluded;
     let clipped=false;
     let elapsed=0, baked=false;
     function update(dt=0,t) {
@@ -1558,23 +1904,25 @@
         baked=true;
       }
       land.update(elapsed);
-      let frustum=null;
+      let frustum=null,changed=true;
       const cam=ctx.camera;
       if(cam?.projectionMatrix&&cam.matrixWorldInverse&&cam.updateMatrixWorld) {
         cam.updateMatrixWorld();
         vp.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
-        if(!clipped||!vp.equals(lastVP)){
+        changed=!clipped||!vp.equals(lastVP);
+        if(changed){
           clip.setFromProjectionMatrix(vp);lastVP.copy(vp);clipped=true;
-          for(const m of ground.children)clipGround(m,clip);
+          horizon.refresh(cam.position);
+          for(const m of ground.children)clipGround(m,clip,horizon);
         }
         frustum=clip;
       }
-      sward.update(frustum);
-      litter.update(frustum);
+      sward.update(frustum,horizon,changed);
+      litter.update(frustum,changed);
     }
     function dispose() {
       scene.remove(ground);
-      if(apron===grid)apron=null;
+      if(ctx.groundOccluded===horizon.occluded)delete ctx.groundOccluded;
       for(const m of ground.children)m.geometry.dispose();
       sward.dispose();
       litter.dispose();

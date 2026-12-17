@@ -1,11 +1,3 @@
-// Offline atmospheric model for «Летнее поле». Rebuild from the project root:
-//   mkdir -p .sky-build && cd .sky-build
-//   c++ -std=c++17 -O3 -ffp-contract=off -fopenmp ../sky-bake.cpp -o sky-bake
-//   c++ -std=c++17 -O3 -ffp-contract=off ../sky-pack.cpp -o sky-pack
-//   ./sky-bake 768 24 && ./sky-pack && cp sky-atlas.js ../dist/
-// No external textures or dependencies. -fopenmp is optional; the bake can
-// run on one thread. GCC 14.2, fixed RNG seeds. The game itself needs no compiler.
-//
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -28,12 +20,18 @@ float smooth(float l,float h,float x){return ss((x-l)/(h-l));}
 float sq(float x){return x*x;}
 u32 hash32(u32 n){n^=n>>16;n*=0x7feb352dU;n^=n>>15;n*=0x846ca68bU;n^=n>>16;return n;}
 float valueHash(int x,int y,int z){return hash32(u32(x)*0x56b1001fu+u32(y)*0xabbc4f45u+u32(z)*0xf3374babu)*(1.f/2147483648.f)-1.f;}
-float ns(float x,float y,float z){
+float ns(float x,float y,float z,int wrapX=0,int wrapZ=0){
  int ix=int(floorf(x)),iy=int(floorf(y)),iz=int(floorf(z));
  float a=x-ix,b=y-iy,c=z-iz;
  a=a*a*(3-2*a);b=b*b*(3-2*b);c=c*c*(3-2*c);
- float n0=mix(mix(valueHash(ix,iy,iz),valueHash(ix+1,iy,iz),a),mix(valueHash(ix,iy+1,iz),valueHash(ix+1,iy+1,iz),a),b);
- float n1=mix(mix(valueHash(ix,iy,iz+1),valueHash(ix+1,iy,iz+1),a),mix(valueHash(ix,iy+1,iz+1),valueHash(ix+1,iy+1,iz+1),a),b);
+ // In world-aligned lighting fields the interpolation corners, as
+ // well as the sample positions, must repeat over the weather tile.
+ if(wrapX)ix=(ix%wrapX+wrapX)%wrapX;
+ if(wrapZ)iz=(iz%wrapZ+wrapZ)%wrapZ;
+ int x1=wrapX&&ix+1==wrapX?0:ix+1;
+ int z1=wrapZ&&iz+1==wrapZ?0:iz+1;
+ float n0=mix(mix(valueHash(ix,iy,iz),valueHash(x1,iy,iz),a),mix(valueHash(ix,iy+1,iz),valueHash(x1,iy+1,iz),a),b);
+ float n1=mix(mix(valueHash(ix,iy,z1),valueHash(x1,iy,z1),a),mix(valueHash(ix,iy+1,z1),valueHash(x1,iy+1,z1),a),b);
  return mix(n0,n1,c);
 }
 struct Rnd {
@@ -47,7 +45,10 @@ struct Puff{
 };
 struct Cloud{
  float x,z,r,h,heading,ex,ez,dx,dz,b,bound;
- float shear=0;
+ float shear=0,fray=1;
+ // World-space wind drift and inverse deformation of this thermal.
+ float driftX=0,driftZ=0,lift=0,stretch=1;
+ float xx=1,xz=0,zx=0,zz=1;
  vector<Puff> puffs;
  void Init(float X,float Z,float R,float H,float az,float ratio,float baseSlope=0.f){
    x=X;z=Z;r=R;h=H;heading=az;ex=cosf(az);ez=sinf(az);
@@ -105,8 +106,8 @@ struct Cloud{
       f=max(f,d)+.25f*add*add/k;
    }
    if(f< -86) return 0.f;
-   f+=erosion*scale;
-   float smoothD=smooth(-26.f,69.f,f);
+   f+=erosion*scale*fray;
+   float smoothD=smooth(-29.f,74.f,f);
    float cutoff=smooth(-22.f,31.f,Y-base+erosion*.24f);
    return smoothD*cutoff;
  }
@@ -184,6 +185,123 @@ void spawn(){
  make(3415,-2075,259,386,.31,.89,46);
  make(3140,-2590,307,280,.32,.71,14);
  make(1985,-6160,136,137,.52,.77,12);
+ // The condensation cells are carried and stretched by local winds.
+ // Arguments: cell, horizontal drift in metres, lift, three stretches,
+ // and the two components of lateral wind shear. These shape real
+ // volumes, including their projected shadows, in every direction.
+ auto wind=[](int id,float x,float z,float y,float sx,float sz,float sy,float hx,float hz){
+   Cloud& c=clouds.at(id-1);
+   c.driftX=x;c.driftZ=z;c.lift=y;c.stretch=sy;
+   float det=sx*sz-hx*hz;
+   c.xx=sz/det;c.xz=-hx/det;c.zx=-hz/det;c.zz=sx/det;
+   c.bound*=max(sx,sz)+max(abs(hx),abs(hz));
+ };
+ // High overhead billows break up the band of low puffs as one turns
+ // and looks upward. Give them a separate seeded sequence so they
+ // can evolve independently of both other decks.
+ for(int i:{1,5,6,12,13,15,16,17,22,53})clouds[i-1].fray=1.16f;
+ const Rnd skyState=rnd;
+ rnd=Rnd(920451);
+ make(-746,839,317,359,.29,.88,46);
+ make(-432,841,138,178,.32,.78,11);
+ make(121,1553,322,318,-.28,1.13,41);
+ make(1154,1096,351,291,.47,.77,24);
+ make(972,964,156,135,.67,1.14,9);
+ make(1110,-249,239,311,-.53,.81,64);
+ make(427,-745,203,273,-.91,1.22,52);
+ make(-192,-497,153,190,.43,.72,23);
+ make(118,-4253,117,129,-.45,.94,-5);
+ make(1170,-2808,126,133,.48,.96,31);
+ make(-301,-2194,134,144,.18,1.05,19);
+ // Individual thermals, still connected by a lighter cloud street,
+ // fringe the western bank and leave a channel of sunlight overhead.
+ make(-1819,-721,184,202,.29,.82,35);
+ make(-2041,-973,174,257,.14,.80,18);
+ make(-2156,-1033,128,169,.36,.91,30);
+ make(-3190,-471,202,199,.11,1.14,31);
+ make(-1487,-245,142,210,.43,.75,41);
+ make(-3698,-1804,118,173,.34,.81,26);
+ // Thin side branches lift and boil off along the meadow-facing ridge.
+ make(-867,-3307,107,223,.41,.83,52);
+ make(-708,-3272,117,185,.09,1.02,36);
+ make(-43,-3335,103,232,.57,.73,55);
+ make(612,-3899,141,205,.27,.87,18);
+ make(344,-4547,98,133,.18,.91,19);
+ make(2113,-3418,126,126,.19,.82,21);
+ make(1018,-2481,94,189,.34,.81,14);
+ rnd=skyState;
+ wind(1,-130,-85,-10,1.049f,0.711f,0.787f,0.164f,0.003f);
+ wind(2,-20,30,-12,0.933f,1.272f,1.058f,-0.072f,-0.226f);
+ wind(3,181,-216,-38,1.160f,0.975f,0.837f,-0.032f,-0.044f);
+ wind(4,-23,45,10,0.725f,0.886f,0.818f,0.078f,0.224f);
+ wind(5,91,78,52,1.216f,0.953f,0.887f,0.315f,-0.103f);
+ wind(6,21,39,28,1.018f,0.663f,1.383f,0.247f,-0.025f);
+ wind(7,140,388,0,0.984f,0.998f,1.001f,-0.107f,0.063f);
+ wind(8,-42,22,-2,1.000f,1.000f,1.001f,0.009f,0.013f);
+ wind(9,97,111,12,0.967f,0.994f,1.084f,-0.010f,0.021f);
+ wind(10,49,130,10,1.001f,1.007f,1.178f,-0.029f,-0.050f);
+ wind(11,233,-177,-19,0.995f,1.000f,0.987f,0.033f,0.018f);
+ wind(12,-59,-19,-27,0.798f,0.773f,1.093f,-0.261f,-0.306f);
+ wind(13,-162,286,-34,1.309f,1.286f,0.734f,0.181f,-0.278f);
+ wind(15,85,-171,8,0.964f,1.125f,0.975f,0.019f,-0.073f);
+ wind(16,-3,27,9,1.102f,0.930f,0.921f,-0.132f,0.114f);
+ wind(17,116,98,46,1.020f,0.654f,0.802f,0.269f,-0.089f);
+ wind(18,-184,-128,21,0.927f,0.980f,1.114f,-0.018f,-0.076f);
+ wind(19,-146,71,-2,0.996f,1.004f,0.978f,0.000f,0.000f);
+ wind(20,3,-15,-7,1.006f,1.000f,0.976f,0.000f,0.014f);
+ wind(21,-92,45,-1,0.969f,1.016f,1.020f,-0.015f,-0.004f);
+ wind(22,27,-237,-11,1.035f,1.151f,1.052f,-0.154f,0.145f);
+ wind(23,-250,302,-53,1.628f,1.601f,1.050f,-0.318f,-0.415f);
+ wind(24,-124,-114,-34,1.040f,1.298f,0.779f,0.021f,-0.203f);
+ wind(25,0,68,0,1.000f,0.970f,1.000f,0.000f,0.000f);
+ wind(26,153,-288,-9,0.794f,0.821f,0.991f,0.088f,0.054f);
+ wind(28,31,148,-24,1.033f,1.052f,1.285f,-0.063f,0.047f);
+ wind(29,-132,273,-29,1.122f,1.258f,1.094f,-0.339f,-0.053f);
+ wind(31,-157,-223,-14,0.730f,0.598f,0.539f,0.152f,-0.184f);
+ wind(32,124,1,33,0.989f,0.988f,1.270f,0.000f,0.000f);
+ wind(34,-153,-141,7,1.008f,1.063f,1.083f,-0.022f,-0.127f);
+ wind(35,63,117,11,1.000f,1.030f,1.107f,0.000f,0.000f);
+ wind(36,6,0,1,1.000f,1.000f,1.008f,0.000f,0.000f);
+ wind(41,31,276,0,0.956f,0.845f,1.043f,-0.075f,-0.060f);
+ wind(42,-101,-113,-19,1.086f,1.033f,0.956f,0.062f,0.107f);
+ wind(43,0,-20,-3,1.000f,1.000f,0.978f,0.000f,0.000f);
+ wind(44,-220,-113,-34,0.709f,0.643f,0.612f,0.153f,0.169f);
+ wind(47,-167,126,-40,1.004f,1.043f,0.737f,0.000f,-0.052f);
+ wind(48,-4,-6,0,1.000f,1.000f,0.995f,0.000f,0.000f);
+ wind(50,32,-162,-16,1.000f,1.008f,0.883f,0.000f,0.000f);
+ wind(51,0,0,0,1.000f,1.000f,1.006f,0.000f,0.000f);
+ wind(52,-41,-5,-1,1.000f,1.000f,0.994f,0.000f,0.000f);
+ wind(53,111,198,-3,1.085f,1.294f,1.383f,0.100f,0.341f);
+ wind(54,23,44,-17,1.472f,1.605f,1.221f,-0.056f,-0.071f);
+ wind(55,92,-90,-4,1.256f,1.089f,1.096f,-0.277f,-0.045f);
+ wind(56,-95,-134,-13,1.014f,1.030f,0.995f,-0.005f,0.058f);
+ wind(57,-67,-74,-17,1.185f,1.296f,1.340f,0.264f,0.089f);
+ wind(58,54,-87,-42,1.509f,1.362f,1.340f,0.297f,-0.251f);
+ wind(59,-5,74,30,0.785f,0.927f,0.829f,-0.138f,-0.202f);
+ wind(60,122,-90,-16,1.209f,0.958f,1.005f,-0.020f,-0.052f);
+ wind(61,-294,179,36,0.939f,0.993f,1.148f,0.237f,-0.108f);
+ wind(62,89,127,-38,1.100f,0.955f,0.771f,0.099f,0.092f);
+ wind(63,-261,207,46,0.639f,0.711f,0.986f,-0.266f,-0.062f);
+ wind(64,216,26,-34,0.964f,1.013f,0.822f,-0.020f,-0.019f);
+ wind(65,7,-41,-5,1.008f,1.009f,0.925f,0.000f,0.000f);
+ wind(67,-8,-85,-12,1.000f,1.012f,0.884f,0.000f,-0.007f);
+ wind(68,12,127,15,0.997f,0.988f,1.121f,0.000f,0.000f);
+ wind(73,-103,126,9,1.172f,0.958f,1.131f,0.035f,0.018f);
+ wind(74,21,46,-7,1.067f,1.361f,1.063f,-0.016f,-0.234f);
+ wind(75,-106,-40,-8,0.968f,0.998f,0.955f,-0.001f,-0.050f);
+ wind(76,-40,-13,-18,1.074f,1.063f,0.942f,-0.047f,-0.064f);
+ wind(77,5,-34,-1,1.033f,1.022f,0.969f,0.025f,-0.059f);
+ wind(78,-43,78,-19,1.055f,1.062f,0.976f,-0.023f,-0.077f);
+ wind(79,-53,17,-20,1.024f,1.042f,0.965f,0.034f,0.028f);
+ wind(80,14,55,1,0.986f,1.062f,1.004f,-0.119f,-0.024f);
+ wind(81,24,-72,-18,0.996f,1.108f,1.000f,-0.060f,-0.047f);
+ wind(82,48,-48,5,0.896f,0.917f,0.793f,0.052f,0.013f);
+ wind(83,12,-8,4,0.942f,1.000f,0.976f,-0.004f,0.020f);
+ wind(84,-40,-17,-2,0.948f,1.003f,1.000f,0.010f,0.000f);
+ wind(85,14,-29,-3,1.043f,1.003f,0.988f,0.024f,0.009f);
+ wind(86,37,-69,-12,1.016f,1.018f,1.004f,0.005f,0.000f);
+ wind(87,-6,78,17,0.977f,0.987f,1.065f,-0.005f,-0.023f);
+ wind(88,31,39,-4,0.952f,0.992f,0.957f,-0.018f,-0.013f);
 }
 vector<float> vol;
 vector<uint8_t> density_light;
@@ -216,18 +334,43 @@ void save(const char* fn,vector<u8> &data){
 // is advected in the game separately from the near volumetric boundary layer.
 const int BANK_W=2048, BANK_H=128;
 struct Bank {
- float x, y, rx, ry, yaw, opacity, phase;
+ float x,y,rx,ry,yaw,opacity,phase;
+ float sunEdge,towers;
  vector<array<float,5>> lobes;
  void shape(float azimuth, float elevation, float halfWidth, float halfHeight, float tilt, float opacity0) {
-   x=azimuth; y=elevation; float belt=azimuth>.29f&&azimuth<.81f&&elevation>.11f?1.18f:1.f;
-   rx=halfWidth*belt;ry=halfHeight*belt; yaw=tilt; opacity=opacity0;
+   x=azimuth; y=elevation; rx=halfWidth;ry=halfHeight; yaw=tilt; opacity=opacity0;
    phase=rnd(0,320);
+   // A narrow or tall plume still consists of round turbulent parcels,
+   // not the horizontally compressed spires of a stretched texture.
+   towers=1.f-smooth(.83f,2.52f,rx/ry);
+   sunEdge=-.44f*cosf(x)-.57f*sinf(x);
    int n=int(rnd(8,15));
    for (int i=0;i<n;++i) {
       float u=rnd(-.9,.9),v=rnd(-.36,.3);
       float rad=rnd(.16,.42),h=rnd(.36,.86)*(1-.26*abs(u));
-      lobes.push_back({u,v,1.f/rad,1.f/h,rnd(.5,1.35)});
-      if(rnd()<.6) lobes.push_back({u+rnd(-.16,.16),v+.45f*h,1.8f/rad,2.f/h,rnd(.5,.8)});
+      float shape=rnd(.5,1.35);
+      // The broad lower body and the taller central turrets are
+      // independent, with a shallower condensation line under both.
+      if(i<3){
+        u=.64f*(i-1)+u*.21f;rad=.29f+rad*.47f;
+        h=.64f*h+.21f+(i==1?.17f:.02f);v=-.25f+h*.27f;
+      }else{
+        v=.71f*v+.16f*(h-.43f);
+      }
+      rad*=1.f+.49f*towers; h*=1.f-.27f*towers;
+      v+=.044f*towers;
+      lobes.push_back({u,v,1.f/rad,1.f/h,shape});
+      if(rnd()<.6) {
+        float a=u+rnd(-.16,.16);
+        float b=v+.45f*h;
+        lobes.push_back({a,b,1.8f/rad,2.f/h,rnd(.5,.8)});
+      }
+   }
+   for(int i=0;i<8;i++){
+      float r=ns(phase*1.63f,7.56f*i,4.27f);
+      const auto l=lobes[i%lobes.size()];
+      lobes.push_back({l[0]+(.2f+.39f*r)/l[2],l[1]+(.74f+.22f*r)/l[3],
+                       l[2]*2.09f,l[3]*2.45f,.68f+.13f*r});
    }
  }
  float column(float angle, float altitude, float &shade) const {
@@ -237,20 +380,26 @@ struct Bank {
    if(abs(q)>1.65f*rx) return 0.f;
    float u=q/rx, v=(altitude-y)/ry-yaw*u;
    if(abs(v)>1.83f)return 0.f;
-   float e=ns(u*4.8+phase,v*2.7+6,91.0f)*.21+ns(u*15.3+phase,v*8.9,19.5f)*.13;
-   u+=e*.21f;v+=e*.68f;
+   float width=u*(1-.38f*towers),height=v*(1+.29f*towers);
+   float e=ns(width*3.1+phase,height*2.7+6,91.0f)*.21+ns(width*8.3+phase,height*5.9,19.5f)*.12;
+   e+=ns(width*19.31f+phase,height*11.54f,39.7f)*.076f;
+   u+=e*(.31f+.24f*towers);
+   v+=e*(.68f-.36f*towers);
    float depth=0,illum=0;
    for(const auto& l:lobes) {
      float a=(u-l[0])*l[2],b=(v-l[1])*l[3];
-     float q=1.f-a*a-b*b+e*1.41f;
+     float q=1.f-a*a-b*b+e*1.26f;
      if(q<-.25f)continue;
-     float f=ss((q+.25)/.96)*l[4];
-     depth+=f; illum+=f*sat(.5f+.31f*b-.17f*a);
+     float f=ss((q+.25)/1.08)*l[4];
+     depth+=f; illum+=f*sat(.5f+.31f*b+.24f*sunEdge*a);
    }
    if(depth<=0)return 0.f;
-   shade=sat(illum/depth*.61+sat(v*.5f+.5f)*.36+e*.44f);
-   float cutoff=smooth(-1.26f,-.41f,v+e*.82f);
-   return (1-expf(-depth*1.35f))*cutoff*opacity;
+   float density=1-expf(-depth*1.09f);
+   float cutoff=smooth(-1.22f,-.41f,v+e*.72f);
+   float crest=sat(.51f+v*.47f);
+   float glow=illum/depth*.64f + crest*.37f;
+   shade=sat(glow+e*.45f+.118f*(.81f-density));
+   return min(.9997f,density*cutoff*opacity);
  }
 };
 vector<Bank> banks;
@@ -258,70 +407,93 @@ void distantSky(){
  auto form=[&](float a,float y,float w,float h,float t,float opacity){
     Bank b;b.shape(a,y,w,h,t,opacity);banks.push_back(b);
  };
- // Directions of the broken bands in the opening mountain-view composition.
- auto plume=[&](float u,float v,float w,float h,float t,float opacity) {
-   float angle=atanf(u), e=v/sqrtf(1+u*u+v*v);
-   form(angle,e,w/(1+u*u),h/sqrtf(1+u*u),t,opacity);
- };
- plume(-.86,.221,.095,.037,-.14,.91);
- plume(-.80,.085,.081,.017,-.09,.76);
- plume(-.545,.064,.067,.017,.24,.71);
- plume(-.462,.292,.012,.008,-.53,.84);
- plume(-.389,.118,.043,.012,.20,.69);
- plume(-.295,.124,.036,.014,.17,.75);
- plume(-.148,.188,.024,.022,-.17,.92);
- plume(-.222,.088,.054,.013,.26,.81);
- plume(-.182,.063,.071,.013,-.27,.91);
- plume(.003,.133,.018,.009,.08,.91);
- plume(.072,.116,.026,.022,-.19,.86);
- plume(.102,.061,.041,.013,.15,.87);
- plume(.318,.143,.029,.010,.00,.66);
- plume(.425,.182,.098,.039,.41,.78);
- plume(.543,.208,.113,.044,.51,1.0);
- plume(.753,.203,.155,.053,.23,.90);
- plume(.885,.234,.117,.037,.13,.86);
- plume(.726,.167,.089,.034,.28,.96);
- plume(.897,.158,.114,.036,.17,.89);
- plume(.820,.141,.064,.021,-.15,.88);
- plume(.387,.153,.092,.024,.11,.73);
- plume(.940,.200,.087,.041,.19,.85);
- plume(-.714,.081,.043,.012,.16,.75);
- plume(.332,.042,.032,.020,.15,.78);
- plume(-.066,.068,.026,.008,.01,.65);
- plume(.604,.058,.094,.021,.41,.69);
- plume(-.471,.113,.035,.005,.12,.43);
- plume(-.906,.013,.047,.020,.25,.78);
- plume(-.748,.019,.083,.012,-.11,.70);
- plume(-.567,.021,.072,.020,.15,.61);
- plume(-.293,.021,.053,.018,-.22,.63);
- plume(.165,.010,.038,.020,-.2,.92);
- plume(.903,.107,.079,.047,-.11,.84);
- plume(.851,.204,.062,.047,.18,.82);
- plume(.620,.143,.063,.029,.21,.70);
- plume(.499,.200,.037,.033,.24,.68);
- plume(-.824,.218,.048,.026,.08,.84);
- plume(-.752,.088,.035,.012,.08,.63);
- plume(-.316,.108,.023,.013,-.27,.87);
- plume(-.405,.126,.024,.008,.00,.79);
- plume(-.281,.068,.015,.008,.00,.74);
- plume(-.322,.023,.048,.009,.05,.79);
- plume(.077,.127,.013,.008,-.15,.88);
- plume(.087,.054,.051,.018,-.22,.91);
- plume(.384,.135,.041,.018,-.51,.85);
- plume(.539,.077,.023,.014,.15,.68);
- plume(.922,.121,.023,.012,-.24,.78);
- plume(1.02,.185,.054,.025,-.03,.82);
- plume(1.175,.178,.099,.043,.19,.95);
- plume(1.412,.247,.233,.060,.18,.89);
- plume(1.260,.132,.065,.044,.18,.95);
- plume(1.66,.214,.185,.033,.08,.94);
- plume(.592,.082,.067,.018,.31,.92);
- plume(.469,.036,.023,.017,.31,.80);
- plume(.013,.029,.055,.011,-.11,.73);
- plume(-.291,.042,.044,.014,.15,.72);
- plume(-.496,.052,.025,.014,.24,.73);
- plume(-.712,.035,.038,.018,.01,.79);
- plume(-.934,.055,.050,.020,-.03,.82);
+ // Broken bands, using azimuth and sine of elevation in world space.
+ form(-0.70766,0.15919,0.05199,0.02823,-0.154,0.735);
+ form(-0.68569,0.05669,0.11804,0.02663,-0.224,0.470);
+ form(-0.48913,0.05555,0.02628,0.01969,0.076,0.669);
+ form(-0.43279,0.25623,0.00989,0.00726,-0.530,0.840);
+ form(-0.35830,0.10855,0.02443,0.02181,0.076,0.538);
+ form(-0.28879,0.11913,0.01723,0.01997,0.166,0.663);
+ form(-0.14103,0.17613,0.03003,0.02876,-0.381,0.697);
+ form(-0.19028,0.08663,0.05486,0.01398,0.067,0.443);
+ form(-0.18734,0.06856,0.05221,0.02034,0.222,0.507);
+ form(0.00381,0.13813,0.01667,0.01311,0.071,0.528);
+ form(0.07043,0.12112,0.02827,0.03191,-0.138,0.626);
+ form(0.09182,0.07049,0.03619,0.02565,-0.082,0.835);
+ form(0.28869,0.11752,0.03578,0.02544,0.616,0.308);
+ form(0.40187,0.16992,0.08206,0.04754,0.518,0.808);
+ form(0.52638,0.19149,0.10198,0.05466,0.763,0.804);
+ form(0.55387,0.17313,0.17152,0.05472,0.167,0.474);
+ form(0.69770,0.16675,0.11548,0.04777,0.106,0.783);
+ form(0.63602,0.13245,0.06824,0.03307,-0.212,0.550);
+ form(0.70115,0.12891,0.05115,0.03146,0.423,0.535);
+ form(0.66107,0.10554,0.06027,0.02015,0.121,0.292);
+ form(0.44645,0.14425,0.07931,0.03341,0.071,0.868);
+ form(0.77278,0.15216,0.07112,0.03726,0.473,0.445);
+ form(-0.64107,0.06457,0.03867,0.01478,0.207,0.536);
+ form(0.33842,0.03451,0.03470,0.02588,-0.348,0.598);
+ form(-0.05295,0.06663,0.03153,0.00945,-0.080,0.262);
+ form(0.51096,0.04212,0.13277,0.02953,0.401,0.474);
+ form(-0.38652,0.08796,0.03939,0.00852,0.253,0.261);
+ form(-0.73604,0.00242,0.02528,0.01347,0.174,0.760);
+ form(-0.62959,0.01601,0.06144,0.01016,-0.191,0.487);
+ form(-0.49918,0.02621,0.05725,0.02027,-0.077,0.331);
+ form(-0.23194,0.02395,0.06976,0.01847,-0.110,0.319);
+ form(0.16253,-0.00201,0.03699,0.01759,-0.183,0.906);
+ form(0.70337,0.06265,0.06287,0.06139,-0.350,0.664);
+ form(0.69610,0.14757,0.05791,0.03547,0.072,0.480);
+ form(0.55566,0.12526,0.06726,0.02586,-0.076,0.444);
+ form(0.46198,0.17302,0.04292,0.03020,0.108,0.472);
+ form(-0.70279,0.18087,0.03550,0.02438,0.231,0.928);
+ form(-0.67376,0.07034,0.02706,0.01431,-0.141,0.583);
+ form(-0.30062,0.10372,0.02661,0.02389,-0.153,0.329);
+ form(-0.36262,0.11330,0.03091,0.01287,-0.299,0.358);
+ form(-0.23262,0.06032,0.01406,0.00738,0.027,0.458);
+ form(-0.34891,0.03192,0.03763,0.01954,-0.102,0.742);
+ form(0.06362,0.13243,0.01451,0.01496,0.214,0.828);
+ form(0.09283,0.05600,0.04950,0.02562,0.045,0.512);
+ form(0.39455,0.13007,0.05057,0.01564,-0.027,0.674);
+ form(0.44077,0.07297,0.04837,0.02000,0.004,0.688);
+ form(0.75040,0.07931,0.01737,0.01074,0.175,0.537);
+ form(0.75478,0.13813,0.02141,0.01414,-0.008,0.591);
+ form(0.90811,0.13987,0.04333,0.02581,-0.162,0.589);
+ form(0.98124,0.15065,0.08412,0.04925,0.093,0.534);
+ form(0.94115,0.11279,0.03809,0.04001,0.372,0.527);
+ form(1.07101,0.10951,0.03717,0.01667,0.070,0.925);
+ form(0.50134,0.06200,0.04830,0.01998,0.246,0.414);
+ form(0.40899,0.06224,0.03384,0.03282,-0.198,0.344);
+ form(-0.01534,0.01800,0.04494,0.01091,-0.110,0.605);
+ form(-0.32335,0.04436,0.05057,0.01896,0.085,0.283);
+ form(-0.47770,0.04442,0.02240,0.01816,-0.173,0.485);
+ form(-0.63163,0.03835,0.02913,0.01924,-0.498,0.637);
+ form(-0.77981,0.03953,0.05631,0.02177,-0.273,0.534);
+ const Rnd bankState = rnd;
+ rnd=Rnd(870381);
+ form(-1.48330,0.18708,0.08576,0.05889,-0.320,0.822);
+ form(-1.25951,0.14759,0.07976,0.02608,-0.047,0.812);
+ form(-1.23829,0.13733,0.06422,0.03510,0.319,0.532);
+ form(-1.07422,0.18557,0.06815,0.05104,-0.198,0.795);
+ form(-1.08637,0.15322,0.07020,0.04734,0.113,0.667);
+ form(-0.91591,0.12115,0.13818,0.03823,-0.604,0.754);
+ form(-1.10540,0.09387,0.04906,0.03083,0.173,0.721);
+ form(-1.00647,0.08736,0.10380,0.03409,0.256,0.764);
+ form(-0.99489,0.05394,0.18954,0.03112,0.727,0.600);
+ form(-0.92182,0.20120,0.08264,0.05254,0.315,0.958);
+ form(0.84928,0.06433,0.10296,0.03833,-0.128,0.595);
+ form(0.95495,0.03547,0.07457,0.03303,0.158,0.791);
+ form(0.98914,0.07340,0.07920,0.04395,-0.190,0.622);
+ form(1.04487,0.07119,0.03893,0.02419,0.121,0.655);
+ form(0.49849,0.09496,0.03714,0.02904,-0.145,0.261);
+ form(0.51055,0.07296,0.03138,0.02509,0.163,0.631);
+ form(0.31403,0.05990,0.07894,0.01888,-0.014,0.264);
+ form(0.20547,0.07105,0.06665,0.02421,0.007,0.265);
+ form(-0.10729,0.06447,0.03067,0.02823,-0.026,0.295);
+ form(-0.19078,0.05331,0.04890,0.03013,0.244,0.348);
+ form(-0.67642,0.03361,0.05466,0.01960,-0.372,0.648);
+ form(-0.54558,0.03988,0.02878,0.02149,0.083,0.627);
+ form(-0.38678,0.06482,0.07280,0.02720,0.222,0.301);
+ form(-0.24502,0.23948,0.06803,0.02036,-0.578,0.655);
+ rnd=bankState;
  // A far layer of fragmented warm-air convection. Avoid periodic rows.
  for(int i=0;i<384;i++){
     float a=rnd(-3.14159,3.14159),s=rnd(0,1);
@@ -348,6 +520,22 @@ void distantSky(){
  }
  save("sky-distant.raw",img);
  fprintf(stderr,"Far deck: %zu bank clusters\n",banks.size());
+}
+
+// A higher condensation level groups neighbouring thermals into broader
+// turrets. Larger eddies shape their rounded edges; fine turbulence is
+// inherited only in part from the faster, lower convection.
+float aloft(float h,float u,float v,int q){
+ auto &c=clouds[q];
+ float x=c.x+u,z=c.z+v;
+ float a=ns(x/342.f+47.1f,h/198.f+1.6f,z/635.f-6.f);
+ float b=ns(x/219.f+83.4f,h/216.f,z/488.f+48.f);
+ float m=ns(x/438.f+3.1f,h/515.f,z/663.f+9.4f);
+ float e=ns((x+87*a)/171.f,h/108.f+9.2f,(z+113*b)/326.f)*43+
+         ns(x/75.f+4.3f,h/71.f-2.7f,z/141.f)*16;
+ float coarse=c.eval(u,h,v,.88f*m,91*a,38*m+e*.16f,146*b,e);
+ float fine=density(h,{u,v,float(q)});
+ return mix(coarse,fine,.52f);
 }
 
 // A more diffuse altocumulus / stratiform deck sits above the lens-shaped
@@ -381,6 +569,51 @@ void upperSky(){
     float height=rnd(152,435),radius=rnd(250,1370);
     make(sinf(a)*r,-cosf(a)*r,radius,height,angle,ratio,offset);
  }
+ // Thin broken turrets over the lower flank of the high bank.
+ const Rnd upperState=rnd;
+ rnd=Rnd(80165);
+ make(-2585,-7844,626,246,.11,.73,19);
+ make(-3120,-8450,521,182,.15,1.08,37);
+ make(-1478,-8112,534,212,.19,1.20,13);
+ make(362,-7666,552,287,.69,.65,61);
+ make(723,-6757,312,268,.51,1.11,17);
+ make(1977,-7166,496,217,.46,.91,21);
+ make(-4602,-8441,647,261,-.29,.83,19);
+ make(1283,-7531,318,229,.24,1.17,31);
+ rnd=upperState;
+ // The wind field at 2.5–2.9 km stretches and shears individual
+ // convection columns differently from those beneath it. The last
+ // parameter sets the scale of their condensed water content.
+ vector<float> water(clouds.size(),1.f);
+ auto shape=[&](int id,float x,float z,float sx,float sz,float hx,float hz,float wet){
+   Cloud& c=clouds.at(id-1);
+   c.driftX=x;c.driftZ=z;water[id-1]=wet;
+   float det=sx*sz-hx*hz;
+   c.xx=sz/det;c.xz=-hx/det;c.zx=-hz/det;c.zz=sx/det;
+ };
+ shape(1,611,0,1.018f,1.115f,-0.275f,-0.192f,0.886f);
+ shape(2,-638,125,1.295f,0.786f,0.113f,-0.068f,0.622f);
+ shape(3,-179,-12,1.315f,1.063f,-0.070f,-0.126f,0.786f);
+ shape(4,-512,45,0.831f,1.104f,-0.029f,-0.157f,0.724f);
+ shape(5,-450,-153,1.482f,0.884f,-0.076f,-0.259f,0.650f);
+ shape(6,-120,-535,1.262f,0.691f,-0.469f,0.442f,0.350f);
+ shape(7,-416,186,1.392f,1.247f,0.530f,-0.229f,0.506f);
+ shape(8,-156,-152,1.370f,1.886f,-0.585f,-0.352f,1.057f);
+ shape(9,331,211,1.064f,1.516f,-0.150f,-0.206f,0.745f);
+ shape(10,-42,375,1.084f,1.180f,-0.077f,0.020f,0.449f);
+ shape(11,-59,205,1.051f,1.238f,-0.194f,0.009f,1.317f);
+ shape(12,-335,-255,0.892f,0.819f,0.107f,0.082f,0.794f);
+ shape(13,0,-195,1.569f,1.477f,-0.121f,-0.048f,0.594f);
+ shape(14,139,572,1.768f,1.333f,0.431f,0.522f,1.652f);
+ shape(15,68,102,1.306f,1.181f,-0.046f,0.104f,0.491f);
+ shape(54,362,590,1.273f,1.111f,-0.182f,0.082f,0.977f);
+ shape(55,-366,368,0.732f,0.948f,0.137f,0.101f,0.385f);
+ shape(56,-372,-204,1.436f,0.989f,-0.373f,-0.170f,0.313f);
+ shape(57,485,587,1.154f,0.769f,0.273f,0.080f,0.278f);
+ shape(58,236,296,1.159f,1.587f,-0.558f,0.079f,0.822f);
+ shape(59,-585,349,1.002f,0.720f,-0.238f,-0.176f,0.317f);
+ shape(60,382,-246,0.925f,0.885f,-0.092f,-0.178f,0.384f);
+ shape(61,-297,245,0.983f,1.088f,0.008f,0.268f,0.810f);
  vector<u8> img(S*S*4);
  #pragma omp parallel for schedule(dynamic,4)
  for(int k=0;k<S;k++)for(int j=0;j<S;j++){
@@ -388,16 +621,27 @@ void upperSky(){
     float layer[4]={};
     for(int q=0;q<int(clouds.size());q++){
       auto& c=clouds[q];
-      float X=x-c.x,Z=z-c.z;
+      float X=x-c.x-c.driftX,Z=z-c.z-c.driftZ;
       X-=span*roundf(X/span);Z-=span*roundf(Z/span);
-      if(X*X+Z*Z>sq(c.bound))continue;
+      float U=c.xx*X+c.xz*Z,V=c.zx*X+c.zz*Z;
+      if(U*U+V*V>sq(c.bound+125))continue;
+      // Moisture ribbons run through a whole group of updrafts, not an
+      // independent random opacity per slice. The gently sheared upper
+      // turrets sit over deeper, darker condensate on the lee side.
+      float moist=ns(X/398.f,19.7f+q*3.47f,Z/718.f)+
+                  .43f*ns(X/163.f+81.4f,29.3f+q*2.7f,Z/342.f);
+      float lift=clamp(323.f/max(110.f,c.h),1.f,1.44f);
+      float wet=water[q]*exp2f(1.14f*moist)/sqrtf(lift);
       for(int y=0;y<4;y++) {
         float d=0;
         for(int p=0;p<3;p++){
            float h=(y+(p+.5f)/3.f)*110;
-           d+=density(h,{X,Z,float(q)})/3.f;
+           float rise=h-165.f;
+           float u=U+.072f*rise;
+           float v=V+.43f*rise;
+           d+=aloft((h-moist*28.f-54.f)/lift+54.f,u,v,q)/3.f;
         }
-        layer[y]=max(layer[y],d);
+        layer[y]=max(layer[y],d*wet);
       }
     }
     for(int y=0;y<4;y++)img[(k*S+j)*4+y]=u8(sat(sqrtf(layer[y]))*255+.5f);
@@ -436,10 +680,10 @@ int main(int argc,char**argv){
       local.clear(); float hmax=0;
       for(int q=0;q<int(clouds.size());q++){
         Cloud&c=clouds[q];
-        float X=wrap(x-c.x),Z=wrap(z-c.z);
+        float X=wrap(x-c.x-c.driftX),Z=wrap(z-c.z-c.driftZ);
         if(X*X+Z*Z<sq(c.bound)){
-          local.push_back({X,Z,float(q)});
-          hmax=max(c.b+c.h*1.4f+80,hmax);
+          local.push_back({c.xx*X+c.xz*Z,c.zx*X+c.zz*Z,float(q)});
+          hmax=max((c.b+c.h*1.4f+80)*c.stretch+c.lift,hmax);
         }
       }
       if(local.empty())continue;
@@ -447,7 +691,18 @@ int main(int argc,char**argv){
       for(int i=0;i<H;i++){
         float y=(i+.5f)*dy;
         if(y>hmax)break;
-        float d=0; for(auto &pair:local) d=max(d,density(y,pair));
+        // The inversion slows rising warm air before the top of the
+        // sampled medium. Do not cut the tallest turrets at a flat plane.
+        float cap=max(0.f,(y-429.f)/176.f);
+        float altitude=y+251.f*cap*cap*cap;
+        float d=0;
+        for(auto &pair:local){
+          const Cloud& c=clouds[int(pair[2])];
+          float localHeight=(altitude-c.lift)/c.stretch;
+          if(localHeight>=0 && localHeight<620)
+            d=max(d,density(localHeight,pair));
+        }
+        d*=smooth(-6.f,29.f,y)*(1-smooth(541.f,607.f,y));
         vol[idx(j,k,i)]=d;if(d>0.004)++nonzero;
         hit=hit||d>.1f;
       }
@@ -470,7 +725,10 @@ int main(int argc,char**argv){
       float direct=expf(-tau*.028f);
       float multiple=expf(-.007f*tau);
       float ambient=expf(-.0052f*sky);
-      float underside=.052f*ns(j*dxy/114.f, i*.25f, k*dxy/128.f)+.043f*ns(j*dxy/64.f,i*.42f+3.1,k*dxy/55.f);
+      auto scattering=[&](int nx,int nz,float y,float px=0.f,float pz=0.f){
+         return ns((j+.5f)*nx/N+px,y,(k+.5f)*nz/N+pz,nx,nz);
+      };
+      float underside=.052f*scattering(84,75,i*.25f)+.043f*scattering(150,175,i*.42f+3.1f);
       // Angular visibility of the diffuse sky at eight directions. This
       // admits soft skylight underneath breaks between adjacent turrets.
       static constexpr float dx[8]={1,.7071,0,-.7071,-1,-.7071,0,.7071};
@@ -491,10 +749,12 @@ int main(int argc,char**argv){
       float gz=read(j,k-1,i)-read(j,k+1,i);
       float gy=(read(j,k,max(0,i-1))-read(j,k,min(H-1,i+1)))*dxy/dy;
       float sunward=sat((-.44*gx+.69*gy-.57*gz)/sqrtf(.006+gx*gx+gy*gy+gz*gz));
-      float broad=ns(j*dxy/267.f, i*.12f+4.f, k*dxy/289.f)*.089;
+      float broad=scattering(36,33,i*.12f+4.f)*.109f;
+      float shade=(1.f-skyExposure)*(1.f-direct);
+      float pockets=scattering(209,185,i*.47f,3.1f,7.61f)*.037f;
       float shoulder=direct*sunward*(1-expf(-d*11.f));
       float lighting=.056+.26*direct+.136*multiple+.114*ambient+.455*skyExposure+.092*(i+.5)/H
-                    +underside*1.57f+broad+shoulder*.155f;
+                    +underside*(1.32f+.56f*shade)+pockets*shade+broad+shoulder*.138f+.056f*skyExposure*(1-skyExposure);
       // Premultiplied response; interpolate extinction and scatter, not a hollow object boundary.
       density_light[2*a]=u8(sat(sqrtf(d))*255+.5);
       density_light[2*a+1]=u8(sat(lighting*sqrtf(d))*255+.5);
@@ -517,4 +777,5 @@ int main(int argc,char**argv){
  save("sky-ground.raw",shadow);
  distantSky();
  upperSky();
+ return 0;
 }

@@ -1,11 +1,3 @@
-// Offline atmospheric model for «Летнее поле». Rebuild from the project root:
-//   mkdir -p .sky-build && cd .sky-build
-//   c++ -std=c++17 -O3 -ffp-contract=off -fopenmp ../sky-bake.cpp -o sky-bake
-//   c++ -std=c++17 -O3 -ffp-contract=off ../sky-pack.cpp -o sky-pack
-//   ./sky-bake 768 24 && ./sky-pack && cp sky-atlas.js ../dist/
-// No external textures or dependencies. -fopenmp is optional; the bake can
-// run on one thread. GCC 14.2, fixed RNG seeds. The game itself needs no compiler.
-//
 #include <cstdio>
 #include <cmath>
 #include <cstdint>

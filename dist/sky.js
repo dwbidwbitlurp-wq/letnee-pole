@@ -255,7 +255,10 @@
       vec4 depth = c*c;
       vec4 tau = .32*depth + vec4(dot(l0*l0,vec3(.90,.77,.58)),
                                   dot(l1*l1,vec2(.90,.82)),l2*l2,0.);
-      vec4 light = vec4(.12) + .58*exp2(-2.48*tau) + .30*exp2(-.58*tau);
+      // Diffuse light turns rapidly across the fronts of sunlit
+      // columns. Broad shadows interleave with the bright shoulders.
+      vec4 direct = exp2(-1.76*tau);
+      vec4 light = .16 + .53*direct + .305*smoothstep(vec4(.08),vec4(.72),direct);
       vec4 tr = exp2(-1.04 * depth / d.y);
       vec4 a = (1.-tr) * vec4(1.,tr.x,tr.x*tr.y,tr.x*tr.y*tr.z);
       return vec2(dot(a,light),dot(a,vec4(1.))) * smoothstep(.145,.32,d.y);
@@ -312,6 +315,14 @@
       float updraft = air(q*2.7 + vec2(.074,.21) + vec2(-.00087,.00031)*uTime);
       float moisture = air(q*3.8 + vec2(.53,.04) + vec2(.00042,.0012)*uTime);
       float growth = .69 * updraft + .21 * swirl.x;
+      // Sub-voxel eddies belong to a moving slice of atmosphere, not
+      // the screen. Their slower drift follows the crest of the plumes.
+      float scale = smoothstep(.141,.54,y);
+      vec2 detail = vec2(air(q*14.05 + vec2(.313,.029) + vec2(.00091,-.00089)*uTime),
+                         air(q*22.24 + vec2(.573,.838) + vec2(-.00057,.00072)*uTime));
+      detail = (detail + .08) * scale;
+      swirl += .40*detail;
+      moisture += .33*detail.x-.12*detail.y;
       float extinction = .031 * ds * exp2(1.63 * moisture);
       vec3 p = vec3(base + swirl * .0035, 0.) + delta * (.50 + (seed - .50)*.29);
       vec2 shear = swirl * .0065 + vec2(sin(uTime*.033),cos(uTime*.043)) * .001;
@@ -328,7 +339,8 @@
         tr -= da;
         p += delta;
       }
-      return vec2(l,1.-tr);
+      float grain = .090*detail.x-.051*detail.y;
+      return vec2(clamp(l+grain*(1.-tr),0.,1.-tr),1.-tr);
     }
   `;
 
@@ -585,38 +597,55 @@
     vec3 clearSky(vec3 ray, float mu) {
       float y = max(ray.y, 0.);
       float path = exp(-3.97 * min(y,.45) - 1.3 * max(0.,y-.45));
-      vec3 zenith = vec3(.176,.365,.581);
-      vec3 sky = zenith + vec3(.445,.35,.232) * path;
-      sky += vec3(.019,.024,.028) * smoothstep(.165,.29,y) * (1.-smoothstep(.34,.52,y));
-      sky -= vec3(.021,.017,.008) * smoothstep(.274,.493,y);
+      vec3 zenith = vec3(0.1793,0.3645,0.5791);
+      vec3 sky = zenith + vec3(0.4420,0.3485,0.2251) * path;
+      sky += vec3(0.0169,0.0179,0.0261) * smoothstep(.165,.29,y) * (1.-smoothstep(.34,.52,y));
+      sky -= vec3(0.0245,0.0184,0.0101) * smoothstep(.274,.493,y);
       sky += vec3(.048,.045,.02) * pow(max(mu, 0.), 75.);
       // More light scatters above the sunlit eastern ridge than over
       // the cooler forest. Both gradients are tied to the world, not to
       // the frame, and vanish towards the zenith.
-      float east = smoothstep(-.506,.408,ray.x);
+      float east = smoothstep(-.419,.35,ray.x);
       float nearHaze = smoothstep(.015,.085,y)*(1.-smoothstep(.14,.226,y));
       float upperHaze = smoothstep(.174,.36,y)*(1.-smoothstep(.53,.72,y));
-      vec3 scatter = vec3(.044,.027,.025) * ((east-.075)*nearHaze)
-                   + vec3(.096,.075,.062) * ((east-.384)*upperHaze);
+      vec3 scatter = vec3(0.0454,0.0324,0.0305) * ((east-.075)*nearHaze)
+                   + vec3(0.0950,0.0702,0.0560) * ((east-.384)*upperHaze);
       float band = smoothstep(.10,.18,y)*(1.-smoothstep(.25,.33,y));
-      scatter -= vec3(.014,.007,.002) * band * (1.-east);
+      scatter -= vec3(0.0094,0.0053,-0.0045) * band * (1.-east);
+      // Near the solar side, the aerosol veil is broad rather than
+      // widening uniformly towards the horizon. Keep cross-sun light blue.
+      float solarSide = smoothstep(.34,.545,-ray.x) * (1.-smoothstep(.58,.93,-ray.x));
+      scatter += vec3(0.0206,0.0192,0.0151) * solarSide * smoothstep(.215,.366,y);
+      float eastRidge = smoothstep(.515,.787,ray.x) * smoothstep(.018,.083,y) *
+                        (1.-smoothstep(.14,.267,y));
+      scatter += vec3(0.0306,0.0219,0.0071) * eastRidge;
       sky += scatter * (1.-.84*uVapour);
-      sky = mix(vec3(.688,.739,.790),sky,smoothstep(-.01,.058,y));
+      sky = mix(vec3(0.6851,0.7346,0.7854),sky,smoothstep(-.01,.058,y));
       return sky;
     }
 
     float thinClouds(vec3 d, float elevation) {
-      vec2 uv = (d.xz / (elevation + .025) + (cameraPosition.xz - 2.45 * uWind) / 7600.) * .163;
-      uv = mat2(.998,-.063,.063,.998) * uv;
+      // Wind combs the ice into separate, curving fibres. Large eddies
+      // bend the whole plume; the fine field breaks up individual trails.
+      vec2 uv = (d.xz / (elevation + .025) + (cameraPosition.xz - 2.45 * uWind) / 7600.) * 0.11309;
+      uv = mat2(0.99744,-0.07149,0.07149,0.99744) * uv + vec2(-0.62907,0.26427);
       float q = texture2D(uCirrus, uv * vec2(.76,.67)).r;
-      float w = texture2D(uCirrus, uv * vec2(.94,1.8) + vec2(.3, .11*q)).r;
-      float n = texture2D(uCirrus, uv * vec2(.71,2.31) + vec2(.57,.21*q + .12*w)).r;
-      float f = texture2D(uCirrus, uv * vec2(1.25,4.13) + vec2(.04*w,.16*q + .12*w)).r;
-      float r = texture2D(uCirrus, uv * vec2(2.8,5.21) + vec2(.15*q,.054*n + .081*w)).r;
-      float streak = smoothstep(.481,.754,.115*q + .252*n + .18*w + .287*f + .166*r);
-      float band = abs(elevation-.206-.07*(q-.52));
-      float opacity = .029 + .195 * exp(-8.1*band) * (.74+.51*w);
-      return streak * smoothstep(.025,.16,elevation) * opacity;
+      float w = texture2D(uCirrus, uv * vec2(.94,1.8) + vec2(-0.68219,-0.12632+.11*q)).r;
+      vec2 plume = uv + vec2(0.12483*w,0.12726*q + 0.05674*w);
+      float n = texture2D(uCirrus, plume * vec2(.71,2.13) + vec2(0.44370,-0.39173+.03*q)).r;
+      float f = texture2D(uCirrus, plume * vec2(1.25,4.12) + vec2(-0.21507+.04*w,-0.87944+.081*n)).r;
+      float r = texture2D(uCirrus, plume * vec2(2.78,5.51) + vec2(-0.24756+.15*q,0.07208+.044*n+.07*w)).r;
+      float coarse = smoothstep(.44,.767,.30*q + .37*n + .33*w);
+      float fibres = smoothstep(.461,.742,.16*n + .49*f + .35*r);
+      float ice = (.37 + .46*coarse) * fibres + .23*coarse;
+      float band = abs(elevation-0.21330-0.11728*(q-.52));
+      float opacity = 0.02635 + 0.19261*exp(-9.75101*band)*(.66+.65*w);
+      // High-altitude moisture gathers on the western side of the
+      // prevailing ridgeline. The filaments shear through it continually.
+      float lift = smoothstep(.138,.438,-d.x) * (1.-smoothstep(.64,.89,-d.x));
+      float ribbon = 1.-smoothstep(.012,.076,abs(elevation-.267-.043*(q-.52)));
+      float moist = lift * ribbon;
+      return smoothstep(.03,.134,elevation) * (ice*(opacity+.124*moist)+.012*moist);
     }
 
     #if defined(CACHED_WEATHER)
@@ -661,11 +690,11 @@
         vec2 next = distantCloud(d,age-390.,floor(cycle)+1.);
         bank = mix(bank,next,smoothstep(.10,.90,phase));
       }
-      float shade = smoothstep(.21,.79,bank.y / max(.002,bank.x));
-      float a = pow(bank.x,.76) * smoothstep(.001,.022,d.y) * (1.-smoothstep(.20,.244,y));
-      vec3 scatter = mix(vec3(.619,.646,.729),vec3(.817,.813,.851),shade);
-      scatter += vec3(.022,.019,.016) * max(0.,mu) * shade;
-      return mix(sky,scatter,a * .976);
+      float shade = smoothstep(.235,.766,bank.y / max(.002,bank.x));
+      float a = pow(bank.x,.792) * smoothstep(.001,.022,d.y) * (1.-smoothstep(.20,.244,y));
+      vec3 scatter = mix(vec3(0.6151,0.6470,0.7231),vec3(0.8175,0.8156,0.8519),shade);
+      scatter += vec3(0.0180,0.0147,0.0127) * max(0.,mu) * shade;
+      return mix(sky,scatter,a * .997);
     }
 
     // An unobstructed sun is a disk with smooth radial scatter. There are
@@ -689,7 +718,7 @@
       float mu = clamp(dot(d,uSun), -1., 1.);
       float spark = length(d - uSun);
       float noise = fract(52.982 * fract(dot(gl_FragCoord.xy, vec2(.06711056,.00583715))));
-      vec3 sky = clearSky(d, mu) + vec3(.024,.024,.014)*d.x;
+      vec3 sky = clearSky(d, mu) + vec3(0.0293,0.0225,0.0126)*d.x;
       sky = mix(sky, vec3(.94,.949,.968), thinClouds(d,y));
       sky = farBank(sky,d,max(.001,d.y),mu);
       float overcast = 0.;
@@ -699,23 +728,27 @@
         // when the eye adapts to a dark overstorey instead of the bright meadow.
         float aureole = pow(max(0.,mu),4.);
         float mist = cloud.a * (.055 + .91*uVapour);
-        float glimmer = smoothstep(.19,.727,cloud.b / max(cloud.a,.0039));
-        vec3 ice = mix(vec3(.573,.596,.688),vec3(.814,.808,.863),glimmer);
-        ice += vec3(.197,.181,.137) * aureole;
+        float glimmer = smoothstep(.179,.762,cloud.b / max(cloud.a,.0039));
+        vec3 ice = mix(vec3(0.5979,0.5873,0.6621),vec3(0.8675,0.8173,0.8391),glimmer);
+        ice += vec3(0.2100,0.1951,0.1546) * aureole;
         overcast = mist;
         sky = mix(sky,ice,mist);
         sky = mix(sky,solarGlow(sky,spark),1.-.33*mist);
         float shine = cloud.x / max(.001,cloud.y);
-        vec3 umbra = vec3(.554,.567,.644);
-        vec3 radiance = mix(umbra, vec3(.806,.797,.829), smoothstep(-.05,.936,shine));
+        vec3 umbra = vec3(0.5528,0.5639,0.6435);
+        vec3 radiance = mix(umbra, vec3(0.7903,0.7769,0.8135), smoothstep(-.043,.931,shine));
         // Light wraps around the optically thinner shoulders, falling off
         // continuously into the open air; the core stays cool and shaded.
         float silver = (1.-cloud.y) * smoothstep(.29,.98,shine);
-        radiance += vec3(.057,.053,.044) * silver;
-        radiance += vec3(.071,.064,.056) * pow(max(0.,mu),19.) * (.55 + .45*shine);
-        radiance -= vec3(.026,.029,.023)*smoothstep(.35,.52,y);
+        radiance += vec3(0.0601,0.0479,0.0371) * silver;
+        radiance += vec3(0.0680,0.0627,0.0554) * pow(max(0.,mu),19.) * (.55 + .45*shine);
+        // Ground reflection reaches the shaded sides of large
+        // downwind towers without whitening the smaller, sky-lit edges.
+        float bounce = smoothstep(.08,.47,d.x) * (1.-.52*shine);
+        radiance += vec3(0.0469,0.0519,0.0395)*bounce;
+        radiance -= vec3(0.0401,0.0505,0.0485)*smoothstep(.35,.52,y);
         float haze = exp(-.072/y);
-        radiance = mix(vec3(.744,.751,.814),radiance, haze);
+        radiance = mix(vec3(0.7389,0.7457,0.8114),radiance, haze);
         // Long, shallow sightlines through humid valley air soften
         // the lower bank and merge thin fragments into the blue light.
         float vapour = uVapour * (1.-smoothstep(.32,.555,y));
@@ -725,16 +758,22 @@
       }
       float openToSun = smoothstep(.65,.97,mu);
       float lift = clamp(uCanopy * (.55 + .22*openToSun - .104*uVapour*(1.-openToSun)),0.,.79);
-      vec3 whitePoint = mix(vec3(1.063,1.064,1.072),vec3(.987,1.,1.),uVapour);
+      vec3 whitePoint = mix(vec3(1.0530,1.0602,1.0616),vec3(0.9916,1.0054,1.0060),uVapour);
       sky = mix(sky,whitePoint,lift);
-      sky += vec3(.014,.014,.012) * uCanopy*(1.-uVapour)*smoothstep(.20,.45,y);
-      sky += vec3(.063,.054,.042) * uCanopy * (1. - smoothstep(.009,.405,d.y));
+      sky += vec3(0.0162,0.0148,0.0147) * uCanopy*(1.-uVapour)*smoothstep(.20,.45,y);
+      sky += vec3(0.0435,0.0417,0.0356) * uCanopy * (1. - smoothstep(.009,.405,d.y));
       // Forward scatter above the moist canopy is nearly white;
       // transverse light retains more of its blue, short wavelengths.
       float path = uVapour * smoothstep(.04,.21,y) * (1.-.86*overcast);
       float forward = smoothstep(.55,.88,mu) * (1.-smoothstep(.28,.394,y));
-      sky += path * (vec3(.0,.009,.054)*(1.-smoothstep(.30,.49,y)) +
-                     vec3(.096,.064,.013)*forward);
+      sky += path * (vec3(0.0352,0.0498,0.0715)*(1.-smoothstep(.206,.329,y)) +
+                     vec3(0.0780,0.0575,0.0220)*forward);
+      // The clear sky across the sun retains a short-wave blue cast
+      // even when the eye has opened for the darker deciduous canopy.
+      float crossSun = (1.-smoothstep(.425,.73,mu))*smoothstep(.28,.479,y);
+      float dry = uVapour * max(0.,1.-1.12*overcast);
+      sky += dry * (vec3(-0.1592,-0.0914,-0.0031)*crossSun + vec3(-0.0186,-0.0002,0.0310)*smoothstep(.198,.354,y));
+      sky += uVapour * vec3(0.0475,0.0246,-0.0094) * (1.-smoothstep(.193,.249,y)) * openToSun;
       sky += (noise - .5) / 410.;
       gl_FragColor = vec4(pow(max(vec3(.055),sky + .055) / 1.055, vec3(2.4)), 1.);
       #include <colorspace_fragment>
@@ -823,11 +862,17 @@
       const bx = (pos.x-wind.x+d.x*at)/tile, bz = (pos.z-wind.y+d.z*at)/tile;
       const ax = d.x*thickness/(tile*d.y), az = d.z*thickness/(tile*d.y);
       const qx = bx + ax*.23, qz = bz + az*.23;
-      const sx = air(qx*3.2+.0015*t,qz*3.2+.0003*t);
-      const sz = air(qx*4.2+.4,qz*4.2-.0017*t);
+      let sx = air(qx*3.2+.0015*t,qz*3.2+.0003*t);
+      let sz = air(qx*4.2+.4,qz*4.2-.0017*t);
       const updraft = air(qx*2.7+.074-.00087*t,qz*2.7+.21+.00031*t);
-      const moisture = air(qx*3.8+.53+.00042*t,qz*3.8+.04+.0012*t);
+      let moisture = air(qx*3.8+.53+.00042*t,qz*3.8+.04+.0012*t);
       const growth = .69*updraft+.21*sx;
+      const a = Math.min(1,Math.max(0,(d.y-.141)/.399));
+      const scale = a*a*(3-2*a);
+      const fx = (air(qx*14.05+.313+.00091*t,qz*14.05+.029-.00089*t)+.08)*scale;
+      const fz = (air(qx*22.24+.573-.00057*t,qz*22.24+.838+.00072*t)+.08)*scale;
+      sx += .40*fx; sz += .40*fz;
+      moisture += .33*fx-.12*fz;
       const steps = economy ? 18 : 38;
       const dx = ax + sx*.0065 + Math.sin(t*.033)*.001;
       const dz = az + sz*.0065 + Math.cos(t*.043)*.001;

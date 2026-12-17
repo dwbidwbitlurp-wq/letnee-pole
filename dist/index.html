@@ -100,13 +100,14 @@
   </dialog>
   <noscript>Для прогулки включите JavaScript в браузере.</noscript>
   <script src="vendor/three.min.js"></script>
-  <script src="terrain-assets.js"></script>
+  <!-- Large local scene files are requested only after the WebGL check. -->
+  <script data-scene-src="terrain-assets.js"></script>
   <script src="terrain.js"></script>
-  <script src="trees-atlas.js"></script>
-  <script src="trees.js"></script>
-  <script src="grass.js"></script>
-  <script src="sky-atlas.js"></script>
-  <script src="sky.js"></script>
+  <script data-scene-src="trees-atlas.js"></script>
+  <script data-scene-src="trees.js"></script>
+  <script data-scene-src="grass.js"></script>
+  <script data-scene-src="sky-atlas.js"></script>
+  <script data-scene-src="sky.js"></script>
   <script src="audio.js"></script>
   <script src="game.js"></script>
 </body>
