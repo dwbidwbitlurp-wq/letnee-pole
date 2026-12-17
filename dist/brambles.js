@@ -621,7 +621,98 @@
     update(0);
     return {group,list,update,dispose(){scene.remove(group);mesh.forEach(m=>{m.geometry.dispose();m.dispose();});mat.dispose();}};
   }
-  function stands(terrain) {
+  function scatterBramble(terrain,ctx,stands){
+    // Separate stream: original pockets, colliders and picked IDs must not
+    // change when we add a new generation of seeded natural colonies.
+    const R=rng(0x5ba331e9),centres=[],remaining=[18,18,29];
+    const trunks=new Map(),cell=5;
+    for(const tree of (ctx?.trees?.trees||world.MeadowTreePositions||[])){
+      const {x,z,trunk}=tree;
+      if(x< -230||x>230||z< -406||z>122||!(trunk>0.))continue;
+      const r=Math.min(1.95,.94+trunk*.92);
+      const key=Math.floor(x/cell)+1024*Math.floor(z/cell);
+      let row=trunks.get(key);if(!row)trunks.set(key,row=[]);
+      row.push([x,z,r*r]);
+    }
+    function blocked(x,z){
+      if((terrain.pathVerge?.(x,z)??0)>.024||(terrain.pathCore?.(x,z)??0)>.022||
+         terrain.streamBed?.(x,z,1.08)||terrain.creekFace?.(x,z)>.30)return true;
+      for(let j=Math.floor((z-1.95)/cell);j<=Math.floor((z+1.95)/cell);j++)
+        for(let i=Math.floor((x-1.95)/cell);i<=Math.floor((x+1.95)/cell);i++){
+          const row=trunks.get(i+1024*j);if(!row)continue;
+          for(const [a,b,r2] of row)if((x-a)**2+(z-b)**2<r2)return true;
+        }
+      return false;
+    }
+    const height=terrain.height;
+    function bed(x,z){
+      if(x<-220||x>220||z<-390||z>110||blocked(x,z))return null;
+      const y=height(x,z);
+      const dx=height(x+.64,z)-height(x-.64,z),dz=height(x,z+.64)-height(x,z-.64);
+      const grade=Math.hypot(dx,dz)/1.28;
+      if(!Number.isFinite(y+grade)||grade>.63||(terrain.bare?.(x,z)??0)>.83)return null;
+      // Grow far enough back from authored treads, trunks and the wet bed
+      // that the crown does not hang across a walking route. At least one
+      // side still gives a standing player a gentle approach.
+      let open=false;
+      for(let i=0;i<8;i++){
+        const a=i*TAU/8,ex=x+cos(a)*1.20,ez=z+sin(a)*1.20;
+        if((terrain.pathVerge?.(ex,ez)??0)>.040||terrain.streamBed?.(ex,ez,.8))return null;
+        if(!open&&!blocked(ex,ez)&&Math.abs(height(ex,ez)-y)<.50)open=true;
+      }
+      return open?{x,z,y:y-.014,grade,dx,dz}:null;
+    }
+    for(let i=0;i<3000&&remaining.some(Boolean);i++){
+      // Points are continuous in world space; this rejection sampler has
+      // no planting grid. Broad soil moisture plus small holes in canopy
+      // select meadow pockets, transitional brambles and fewer dark canes.
+      // The starting meadow also gets one off-axis discovery, well away
+      // from its signature view; its exact cluster is chosen the same way.
+      const firstField=i<48&&remaining[0]===18;
+      const x=firstField?16+17.*R():-219+438*R(),z=firstField?18+18.*R():-386+493*R();
+      const f=terrain.forest(x,z), wet=terrain.humidity(x,z), roll=R();
+      const habitat=f<.055?0:f<.90?1:2;
+      if(!remaining[habitat]||wet<.14||wet>.975||roll>(habitat===0?.81:habitat===1?.83:.44))continue;
+      if((x+33.3)**2+(z+78.)**2<13*13||
+         (x+91.)**2+(z+88.)**2<13*13||
+         (x-92.)**2+(z+4.4)**2<12*12)continue;
+      // Leave long quiet stretches without hiding the new fruits right
+      // behind an existing thicket. The second limit bounds cumulative
+      // near-scene cost without making plants appear in camera-relative slots.
+      const spacing=(habitat===0?22.:habitat===1?17.:21.)+9.*R();
+      if(centres.some(p=>(x-p.x)**2+(z-p.z)**2<spacing*spacing))continue;
+      let local=0,close=false;
+      for(const p of stands){
+        const d=(x-p.x)**2+(z-p.z)**2;
+        if(d<6.9*6.9){close=true;break;}
+        if(d<47*47)local++;
+      }
+      if(close||local>16)continue;
+      const root=bed(x,z);
+      if(!root)continue;
+      // Sweep companions along a loose local fan, with separated roots
+      // and variable heights, rather than drawing a circle of clones.
+      const turn=R()*TAU, fromDownhill=Math.atan2(root.dx,-root.dz);
+      const a=root.grade>.26?mix(turn,fromDownhill+TAU*(turn>Math.PI?1:0),.43):turn;
+      const n=1+(R()<.80?1:0)+(habitat!==0&&R()<.55?1:0);
+      push(root,0);
+      for(let k=1;k<n;k++){
+        const ang=a+(k%2?1:-1)*(.46+.62*R()),d=.92+1.58*R();
+        const q=bed(x+cos(ang)*d,z+sin(ang)*d);
+        if(!q||stands.some(p=>(q.x-p.x)**2+(q.z-p.z)**2<.87*.87))continue;
+        push(q,k);
+      }
+      centres.push(root);
+      remaining[habitat]--;
+      function push(root,k){
+        const s=(habitat===2?.76:habitat===0?.82:.87)+.27*R()-.072*k;
+        stands.push({x:root.x,y:root.y,z:root.z,angle:turn+TAU*R(),s,
+          kind:Math.floor(3*R())});
+      }
+    }
+  }
+
+  function stands(terrain,ctx) {
     const R=rng(0x1290b3cc),out=[];
     function put(x,z,hero=false,patch=0){
       const f=terrain.forest(x,z), wet=terrain.humidity(x,z), roll=R(),a=R()*TAU,s=.83+.36*R(),kind=Math.floor(3*R());
@@ -661,10 +752,11 @@
       [8.49,-129.53,.92],[7.54,-130.48,1.05],[8.62,-131.05,.82], // next ridge, past #4
       [-85.65,-99.20,.88],[-84.35,-99.66,1.02],[-84.68,-101.04,.76] // dry upper brook shoulder
     ])put(x,z,true,height);
+    scatterBramble(terrain,ctx,out);
     return out;
   }
   function build(ctx) {
-    const {THREE:T,scene,terrain,camera}=ctx,low=ctx.quality==='low',list=stands(terrain),bins=new Map(),cell=16;
+    const {THREE:T,scene,terrain,camera}=ctx,low=ctx.quality==='low',list=stands(terrain,ctx),bins=new Map(),cell=16;
     for(const o of list){const k=Math.floor(o.x/cell)+1024*Math.floor(o.z/cell);let b=bins.get(k);if(!b)bins.set(k,b=[]);b.push(o);}
     const group=new T.Group();group.name='Woodland edge / fruiting bramble';scene.add(group);
     const edgeTexture=leafSurface(T),texture=brambleCuticle(T);
