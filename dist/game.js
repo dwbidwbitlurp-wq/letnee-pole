@@ -22,7 +22,9 @@
     {name: 'Склон',       x: 0,    z: 25,   yaw: 0,      pitch: .044, fov: 58},
     {name: 'Под ветвями', x: 86.5, z: 1.2,  yaw: .732,   pitch: .328,  fov: 58},
     {name: 'Панорама',    x: 0,    z: 25,   yaw: -.270,  pitch: -.0066, fov: 57.6, tilt: .012},
-    {name: 'Опушка',      x: -3,   z: -101, yaw: 0,      pitch: .21,  fov: 42}
+    {name: 'Опушка',      x: -3,   z: -101, yaw: 0,      pitch: .21,  fov: 42},
+    {name: 'Ручей',       x: -101.8, z: -96, yaw: -.39, pitch: -.57, fov: 57},
+    {name: 'Цветущая опушка', x: -34, z: -76, yaw: -.255, pitch: -.17, fov: 56}
   ]);
   const sunVector = [-.44, .69, -.57];
 
@@ -892,12 +894,17 @@
       this.sampleTime=0;
       this.frames=0;
       this.cooldown=1.6;
+      this.steadyWindows=0;
+      this.lastProbe=0;
+      this.probeHold=0;
     }
     resize(width,height,dpr,quality) {
       this.width=Math.max(1,width);
       this.height=Math.max(1,height);
       this.quality=quality;
-      const limit=quality==='high' ? (this.mobile ? 1.9e6 : 3.64e6) : (this.mobile ? .75e6 : 1.04e6);
+      // High gives a desktop more room for subpixel leaves, but never
+      // oversamples an ordinary 1× screen or changes the mobile/smooth caps.
+      const limit=quality==='high' ? (this.mobile ? 1.9e6 : 4.0e6) : (this.mobile ? .75e6 : 1.04e6);
       this.ideal=Math.min(Math.max(1,dpr || 1),quality==='high'?1.8:1,Math.sqrt(limit/(this.width*this.height)),this.maxSize/Math.max(this.width,this.height));
       this.scale=1;
       this.camera.aspect=this.width/this.height;
@@ -916,14 +923,35 @@
       // Cap long uploads or CPU spikes so one hitch never dominates. A
       // genuinely overloaded device must still be able to scale down.
       dt=Math.min(.14,dt);
+      this.probeHold=Math.max(0,this.probeHold-dt);
       if (this.cooldown>0) { this.cooldown-=dt; return; }
       this.sampleTime+=dt;
       this.frames++;
       if(this.sampleTime<1.6) return;
       const fps=this.frames/this.sampleTime;
       const prev=this.scale;
-      if(fps < 26) this.scale=Math.max(this.quality==='high' ? .68 : .59,prev*(fps<17 ? .82 : .91));
-      if(fps > 48) this.scale=Math.min(1,prev+.064);
+      const high=this.quality==='high';
+      if(fps < 26) {
+        // If a cautious increase was too expensive, return to its known
+        // good resolution; don't keep alternating across the same boundary.
+        this.scale=this.lastProbe && fps>=17 ? this.lastProbe :
+          Math.max(high ? .68 : .59,prev*(fps<17 ? .82 : .91));
+        if(this.lastProbe) this.probeHold=20;
+        this.steadyWindows=0;
+      } else if(fps > 48) {
+        this.scale=Math.min(1,prev+.064);
+        this.steadyWindows=0;
+      } else if(high && prev<1 && fps>=29 && !this.probeHold) {
+        // A 30/40 Hz screen never crosses 48 fps, even in an empty field.
+        // After two stable windows try +3.5 percentage points. Slow scenes
+        // keep the same emergency floor; Smooth keeps its original policy.
+        this.steadyWindows++;
+        if(this.steadyWindows>=2) {
+          this.scale=Math.min(1,prev+.035);
+          this.steadyWindows=0;
+        }
+      } else this.steadyWindows=0;
+      this.lastProbe=high && fps<=48 && this.scale>prev ? prev : 0;
       if(Math.abs(this.scale-prev)>.001) {
         this.resizeBuffer();
         this.cooldown=1.3;
@@ -1063,7 +1091,7 @@
       canvas.addEventListener('contextmenu',e=>e.preventDefault());
       const gameKeys=new Set(['KeyW','KeyS','KeyA','KeyD','ArrowLeft','ArrowRight','ArrowUp','ArrowDown',
         'ControlLeft','ControlRight','ShiftLeft','ShiftRight','KeyC','KeyZ','KeyH','KeyM','KeyF','KeyP','Escape','Enter','Space',
-        'Digit1','Digit2','Digit3','Digit4','Numpad1','Numpad2','Numpad3','Numpad4']);
+        'Digit1','Digit2','Digit3','Digit4','Digit5','Digit6','Numpad1','Numpad2','Numpad3','Numpad4','Numpad5','Numpad6']);
       document.addEventListener('keydown',e=>{
         if(!gameKeys.has(e.code) || e.altKey || e.metaKey || e.isComposing || app.state==='failed') return;
         if(app.state==='loading') {
@@ -1095,7 +1123,7 @@
           else app.showMenu();
           return;
         }
-        if(/^(Digit|Numpad)[1-4]$/.test(e.code)) {
+        if(/^(Digit|Numpad)[1-6]$/.test(e.code)) {
           app.goto(Number(e.code.slice(-1)));
           return;
         }
@@ -1323,7 +1351,7 @@
       this.debug=this.query.get('debug')==='1';
       this.pinFrame=this.query.has('frame') && this.minimal;
       this.worldTime=this.pinFrame?clamp(Number(this.query.get('frame'))||0,0,5000):0;
-      this.currentView=clamp(parseInt(this.query.get('view'),10)||1,1,4);
+      this.currentView=clamp(parseInt(this.query.get('view'),10)||1,1,viewPresets.length);
       this.touch=matchMedia('(pointer:coarse)').matches;
       this.mobile=this.touch && Math.min(innerWidth,innerHeight)<960;
       this.reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1551,7 +1579,7 @@
     }
     goto(view) {
       const pose=viewPresets[view-1];
-      if(!pose||!this.walker) return;
+      if(!pose||!this.walker||(this.panorama&&view>4)) return;
       this.currentView=view;
       this.ctx.viewNumber=view;
       this.ctx.viewRevision++;
@@ -1584,7 +1612,7 @@
       this.forceRender=true;
     }
     async loadSceneScripts() {
-      const ready=()=>['MeadowSky','MeadowTrees','MeadowGrass'].every(
+      const ready=()=>['MeadowSky','MeadowTrees','MeadowGrass','MeadowCreek','MeadowBrambles'].every(
         name=>typeof root[name]?.build==='function');
       if(this.panorama||ready()) return;
       // These classic scripts are local siblings, also usable on file://.
@@ -1639,6 +1667,8 @@
         this.renderer=this.ctx.renderer=new T.WebGLRenderer({...options,canvas,context});
       } catch(_) {
         this.noGPU=true;
+        if(this.currentView>4)this.currentView=1;
+        this.ctx.viewNumber=this.currentView;
         this.panorama=this.budget=new Panorama(this.el['pano-surface'],this.camera,this.mobile);
         document.body.classList.toggle('panorama',true);
         this.el['panorama-tip'].hidden=false;
@@ -1801,6 +1831,8 @@
       await nextPaint();
       this.el['status-text'].textContent='Загрузка травы…';
       ctx.grass=add(root.MeadowGrass.build(ctx));
+      ctx.creek=add(root.MeadowCreek.build(ctx));
+      ctx.brambles=add(root.MeadowBrambles.build(ctx));
       this.fly=add(new Visitor(ctx));
       this.glint=add(new SunGlint(ctx));
       if(!this.audio) this.audio=ctx.audio=root.MeadowAudio.build(ctx);
@@ -1832,6 +1864,8 @@
       ctx.sky?.update?.(dt,t);
       ctx.trees?.update?.(dt,t);
       ctx.grass?.update?.(dt,t);
+      ctx.creek?.update?.(dt,t);
+      ctx.brambles?.update?.(dt,t);
       this.fly.update(dt,t,this.state==='playing');
       this.glint.update(dt||1/60,t);
       if(this.state==='playing') this.audio?.update?.(dt,t);

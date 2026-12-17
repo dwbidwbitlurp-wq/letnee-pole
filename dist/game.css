@@ -124,3 +124,6 @@ noscript { position: fixed; inset: 0; display: grid; place-items: center; paddin
 #help .for-pano { display: none }
 .panorama #help .for-keys, .panorama #help .for-touch { display: none }
 .panorama #help .for-pano { display: block; line-height: 1.48 }
+
+/* New walking lookouts need the full scene rather than the static cubemap. */
+.panorama [data-view="5"], .panorama [data-view="6"], .panorama .for-webgl { display: none; }

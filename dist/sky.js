@@ -255,6 +255,20 @@
       vec2 eye = uWeatherEye.xz - vec2(3.9,1.3275)*uTime;
       vec2 p = (eye + d.xz*((2495.-uWeatherEye.y)/d.y)) / 20480.;
       vec2 dp = d.xz * (110./(20480.*d.y));
+      #ifndef ECONOMY_SKY
+        // At 40 m per texel the four filtered altitude sheets lose the gaps
+        // between neighbouring billows. Reintroduce a small, coherent
+        // entrainment displacement, in cloud space, before sampling them.
+        // Tangential drift and the upper deck share the same wind; this
+        // is not a screen-space sharpen or a new noise pass every frame.
+        vec2 plumeUV = p * 13. + vec2(.31, .68);
+        vec2 ripple = vec2(texture2D(uCirrus, plumeUV).r,
+                           texture2D(uCirrus, plumeUV * 1.63 + vec2(.17, .42)).r) - .50;
+        // Rising columns change the altitude of optical features. At a
+        // shallow angle even a small lift opens a visible gap below them.
+        p += vec2(ripple.x + .26*ripple.y, ripple.y - .24*ripple.x) * .0085
+           + dp * (1.02*ripple.x+.39*ripple.y);
+      #endif
       vec4 c = vec4(texture2D(uUpper,p).r, texture2D(uUpper,p+dp).g,
                     texture2D(uUpper,p+2.*dp).b, texture2D(uUpper,p+3.*dp).a);
       // Optical depth from each height to the sun. The lower surfaces
@@ -270,6 +284,12 @@
       // columns. Broad shadows interleave with the bright shoulders.
       vec4 direct = exp2(-1.76*tau);
       vec4 light = .16 + .53*direct + .305*smoothstep(vec4(.08),vec4(.72),direct);
+      #ifndef ECONOMY_SKY
+        // Small thermals catch a little side light; do not texture the
+        // empty blue gaps or add equal contrast to the darkest cores.
+        light += (.31*ripple.x-.16*ripple.y) * (.54+.46*direct);
+        light = clamp(light,0.,1.);
+      #endif
       vec4 tr = exp2(-1.04 * depth / d.y);
       vec4 a = (1.-tr) * vec4(1.,tr.x,tr.x*tr.y,tr.x*tr.y*tr.z);
       return vec2(dot(a,light),dot(a,vec4(1.))) * smoothstep(.145,.32,d.y);
@@ -362,6 +382,16 @@
         p += delta;
       }
       float grain = .090*detail.x-.051*detail.y;
+      #ifndef ECONOMY_SKY
+        // The cache already integrates extinction through the whole bank. Only
+        // settled, optically thick columns need the smaller variations in
+        // side lighting lost by interpolating the coarse light volume.
+        // Sample once per column, never once per ray-march step.
+        if (tr < .78 && y > .18) {
+          float roll = air(q*33.+detail*.17+vec2(.24,-.31)+uTime*vec2(.00067,-.00039));
+          grain += (.23*(roll+.08)+.12*detail.x)*smoothstep(.22,.64,1.-tr)*scale;
+        }
+      #endif
       return vec2(clamp(l+grain*(1.-tr),0.,1.-tr),1.-tr);
     }
   `;
@@ -647,7 +677,11 @@
       vec3 zenith = vec3(0.1793,0.3645,0.5791);
       vec3 sky = zenith + vec3(0.4420,0.3485,0.2251) * path;
       sky += vec3(0.0169,0.0179,0.0261) * smoothstep(.165,.29,y) * (1.-smoothstep(.34,.52,y));
-      sky -= vec3(0.0245,0.0184,0.0101) * smoothstep(.274,.493,y);
+      // Above the humid horizon a shorter air column leaves a slightly
+      // deeper blue; the direct-light cloud colours stay independent.
+      float clearPath = smoothstep(.21,.455,y);
+      sky -= vec3(.064,.053,.043) * clearPath;
+      sky += vec3(.025,.034,.044) * uVapour * (1.-smoothstep(.315,.52,y)) * clearPath;
       sky += vec3(.048,.045,.02) * pow(max(mu, 0.), 75.);
       // More light scatters above the sunlit eastern ridge than over
       // the cooler forest. Both gradients are tied to the world, not to
@@ -703,14 +737,27 @@
       float ribbon = 1.-smoothstep(.012,.076,abs(elevation-.267-.043*(q-.52)));
       float moist = lift * ribbon;
       float film=smoothstep(.03,.134,elevation) * (ice*(opacity+.124*moist)+.012*moist);
+      // A few cirrus sheets also reach above the horizon band. Where ice
+      // is sparse leave clean, deep blue; where it gathers, accent the
+      // long sheared fibres rather than glazing the whole sky with white.
+      float feather = smoothstep(.40,.70,n) * smoothstep(.46,.69,.70*f+.30*r);
+      film += .038 * feather * smoothstep(.10,.30,elevation)
+                   * (1.-smoothstep(.66,.93,elevation)) * (1.-.78*uVapour);
+      // A moist filament catches the sun, but the space on either side
+      // remains clear. Do not wash out the even blue between the strands.
+      film *= .82 + .18*smoothstep(.42,.64,.65*f+.35*n);
       if (elevation>.038 && uVapour<.90) {
         // Long, bent ice-crystal trails at 5.95 km travel faster than the
         // low cumulus. The moist upper bank hides these high, thin trails.
         vec2 point=(cameraPosition.xz-2.45*uWind+d.xz*(5950./(elevation+.025)))/65536.;
+        // Preserve the long direction of the high ice field, but bend
+        // its tails locally instead of stretching a perfectly straight
+        // wash across the openings between the cumulus.
+        point += vec2(.0031*(w-.50), .0052*(q-.50)+.0017*(n-.50));
         vec2 address=vec2(point.y,(fract(point.x)*126.+1.)/128.);
         vec2 wisp=texture2D(uDistant,address).ba;
         float mist=.28*(wisp.x-wisp.y);
-        float fray=.87+.27*smoothstep(.35,.76,.62*f+.38*r);
+        float fray=.78+.49*smoothstep(.34,.74,.62*f+.38*r);
         film+=mist*fray*smoothstep(.038,.145,elevation)*(1.-smoothstep(.35,.90,uVapour));
       }
       return clamp(film,0.,.70);
@@ -765,7 +812,7 @@
       }
       float shade = smoothstep(.235,.766,bank.y / max(.002,bank.x));
       float a = pow(bank.x,.792) * smoothstep(.001,.022,d.y) * (1.-smoothstep(.20,.244,y));
-      vec3 scatter = mix(vec3(0.6151,0.6470,0.7231),vec3(0.8175,0.8156,0.8519),shade);
+      vec3 scatter = mix(vec3(0.6151,0.6470,0.7231),vec3(.837,.833,.866),shade);
       scatter += vec3(0.0180,0.0147,0.0127) * max(0.,mu) * shade;
       return mix(sky,scatter,a * .997);
     }
@@ -803,13 +850,17 @@
         // Optically thin ice and vapour glow in forward scatter, especially
         // when the eye adapts to a dark overstorey instead of the bright meadow.
         float aureole = pow(max(0.,mu),4.);
-        float mist = cloud.a * (.0625 + .9025*uVapour);
+        // Entrainment evaporates the thin margins near the tops. The
+        // flattened base reads through more humid air at shallow angles.
+        float highCoverage = mix(cloud.a, smoothstep(.04,.95,cloud.a), .34);
+        highCoverage += .44*cloud.a*(1.-cloud.a)*(1.-smoothstep(.26,.55,y));
+        float mist = highCoverage * (.0625 + .9025*uVapour);
         float glimmer = smoothstep(.179,.762,cloud.b / max(cloud.a,.0039));
         vec3 ice = mix(vec3(0.5979,0.5873,0.6621),vec3(0.8675,0.8173,0.8391),glimmer);
         ice += vec3(0.2100,0.1951,0.1546) * aureole;
         // A shaded bank receives cool blue skylight. Its sunlit turrets
         // stay more neutral in the humid valley rather than glowing lilac.
-        ice += uVapour * mix(vec3(.0051,.0196,.0271),vec3(-.0134,-.0225,-.0307),glimmer);
+        ice += uVapour * mix(vec3(.002,.016,.025),vec3(-.022,-.031,-.037),glimmer);
         overcast = mist;
         sky = mix(sky,ice,mist);
         sky = mix(sky,solarGlow(sky,spark),1.-.33*mist);
@@ -819,6 +870,9 @@
         // Light wraps around the optically thinner shoulders, falling off
         // continuously into the open air; the core stays cool and shaded.
         float silver = (1.-cloud.y) * smoothstep(.29,.98,shine);
+        // Keep the sunward tops distinct from their cool, dense cores.
+        // The extra light is weighted by optical depth in the final mix.
+        radiance += vec3(.014,.013,.011)*smoothstep(.48,.91,shine);
         radiance += vec3(0.0601,0.0479,0.0371) * silver;
         radiance += vec3(0.0680,0.0627,0.0554) * pow(max(0.,mu),19.) * (.55 + .45*shine);
         // Ground reflection reaches the shaded sides of large
@@ -858,6 +912,12 @@
       float sideLight=1.-smoothstep(.30,.75,mu);
       sky += openPath*(vec3(.0079,.0036,.0079)-vec3(.0618,.0294,.0268)*sideLight);
       sky += uVapour * vec3(0.0475,0.0246,-0.0094) * (1.-smoothstep(.193,.249,y)) * openToSun;
+      // Beyond a damp, shaded canopy the low open gaps receive a small
+      // diffuse veil. Attenuate colour with an airlight mix, not an
+      // edge filter: silhouettes stay sharp and the dry meadow horizon
+      // sees exactly none of this additional light.
+      float moistAir = .22 * path * uCanopy * (1.-smoothstep(.18,.46,y));
+      sky = mix(sky,vec3(.92,.945,.97),moistAir);
       sky += (noise - .5) / 410.;
       gl_FragColor = vec4(pow(max(vec3(.055),sky + .055) / 1.055, vec3(2.4)), 1.);
       #include <colorspace_fragment>
@@ -988,15 +1048,27 @@
       let trans = .40*traceSun(sun,t);
       for (let i=1; i<rays.length; i++) trans += .15*traceSun(rays[i],t);
       // Attenuate the glint by the same upper sheets as the disk.
+      const at = (2495-camera.position.y)/sun.y;
+      let ux = (camera.position.x-9.1*t+sun.x*at)/20480;
+      let uz = (camera.position.z-3.0975*t+sun.z*at)/20480;
+      const dx = (110/20480)*sun.x/sun.y, dz = (110/20480)*sun.z/sun.y;
+      if (!economy) {
+        const qx=ux*13+.31, qz=uz*13+.68;
+        const rx=air(qx,qz)+.08, rz=air(qx*1.63+.17,qz*1.63+.42)+.08;
+        const rise=1.02*rx+.39*rz;
+        ux+=(rx+.26*rz)*.0085+dx*rise;
+        uz+=(rz-.24*rx)*.0085+dz*rise;
+      }
       let high = 0;
       for (let i=0; i<4; i++) {
-        const d = (2495+110*i-camera.position.y)/sun.y;
-        const x = (camera.position.x-9.1*t+sun.x*d)/20480;
-        const z = (camera.position.z-3.0975*t+sun.z*d)/20480;
-        const c = sample(upper.image.data,512,4,x,z,0,i);
+        const c=sample(upper.image.data,512,4,ux+i*dx,uz+i*dz,0,i);
         high += c*c;
       }
-      const mist = (1-Math.pow(2,-1.04*high/sun.y))*(.0625+.9025*uniforms.uVapour.value);
+      const a=1-Math.pow(2,-1.04*high/sun.y);
+      const u=Math.min(1,Math.max(0,(a-.04)/(.95-.04)));
+      const e=Math.min(1,Math.max(0,(sun.y-.26)/(.55-.26)));
+      const highCoverage=.66*a+.34*u*u*(3-2*u)+.44*a*(1-a)*(1-e*e*(3-2*e));
+      const mist=highCoverage*(.0625+.9025*uniforms.uVapour.value);
       return Math.min(1,trans)*(1-.33*mist);
     }
 

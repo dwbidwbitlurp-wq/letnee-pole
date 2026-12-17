@@ -42,14 +42,16 @@
     [4.7,.17,.91,.24,19,.25,.54,[.96,1.02,.87]]
   ];
 
+  const EDGE_SPECIES=[6,2,3]; // spreading oak, tiered beech, upright lime
   function treeSkeleton(index){
     const R=rand(190752+index*4373), layered=index===24;
-    const type=layered?2:index%FORM.length;
+    const edge=EDGE_SPECIES[index-25]!==undefined?index-24:0;
+    const type=edge?EDGE_SPECIES[edge-1]:layered?2:index%FORM.length;
     const [radius,start,spire,sag,stands,trunk,,tint]=FORM[type];
-    const shrub=index>=16;
+    const shrub=index>=16&&!edge;
     // Regrowth below the mature wood: several low leaders fan out from a
     // short trunk. Its few, long shoots hold full-sized deciduous leaves.
-    const n=layered?0:shrub?9+type%4:stands,dbh=shrub?.54*trunk:trunk;
+    const n=edge||layered?0:shrub?9+type%4:stands,dbh=shrub?.54*trunk:trunk;
     const wood=[], tufts=[], sprays=[];
     const bend=R(0,TAU), lean=R(.35,1.15);
     function pole(t) {
@@ -157,7 +159,7 @@
     }
     // A few subordinate, low, sun-seeking scaffold limbs break up the bare
     // understorey. The first, on the solitary tree, is a close-up vista.
-    for(let j=0;j<(layered?0:shrub?1:type===0?4:2);j++){
+    for(let j=0;j<(edge||layered?0:shrub?1:type===0?4:2);j++){
       const a=(index===0&&j===0)?.90:baseAz+j*2.399+R(-.33,.33);
       const r=R(.59,.83)*radius;
       const edge=polar(a,r,R(2.95,4.7));
@@ -169,6 +171,61 @@
         const tip=add(root,polar(angle,R(.61,1.66),R(-.49,.8)));
         const sub=limb(root,tip,[0,.08,0],.02,.006,3,2);
         for(let l=0;l<3;l++) bouquet(site(sub,(l+1)/3),angle+R(-1.1,1.1),shrub?R(1.51,2.16):R(.81,1.13),1);
+      }
+    }
+    // Mature outer wood grows into open air rather than the even shell
+    // of a tree surrounded by competitors. Build separate living scaffold
+    // lobes with actual hollow sectors: radial oak uplifts, quilted beech
+    // shelves, and the vertically overlapping candles of upright lime.
+    // The branch grammar is shared by the mesh, sun survey and atlas.
+    if(edge){
+      const shape=[
+        [[.31,5.02,8.7,1.53],[1.41,4.0,12.5,1.71],[2.51,4.65,10.6,1.58],
+         [3.58,4.94,8.6,1.64],[4.58,3.8,11.3,1.81],[5.50,5.15,10.5,1.68],
+         [6.24,2.1,14.05,1.76],[3.82,1.94,13.55,1.61]],
+        [[.11,4.82,6.6,1.29],[1.95,5.03,7.8,1.31],[3.60,5.39,8.4,1.24],
+         [5.18,5.76,9.3,1.27],[.77,4.37,10.6,1.33],[2.90,4.8,11.45,1.32],
+         [4.13,3.83,12.7,1.42],[5.79,3.45,13.47,1.37],[1.88,2.12,14.30,1.37]],
+        [[.33,2.24,7.0,1.12],[3.17,2.63,8.26,1.31],[5.25,2.51,9.26,1.26],
+         [1.32,2.16,10.40,1.22],[2.74,2.2,11.78,1.36],[4.47,1.68,12.58,1.35],
+         [5.66,1.31,13.46,1.17],[.68,1.16,14.53,1.07]]
+      ][edge-1];
+      for(const [az,riseOut,top,face] of shape){
+        const phi=az+baseAz+R(-.12,.12);
+        const A=pole((top/H)*R(edge===3?.59:.31,edge===3?.82:.61));
+        const hub=add(pole(top/H),polar(phi,riseOut,R(-.22,.19)));
+        const leader=limb(A,hub,polar(phi+PI/2,R(-.72,.73),edge===2?.62:1.04),
+          dbh*R(.25,.58)*(1.-.52*top/H),.018,6,1);
+        const shoots=edge===2?9:edge===1?10:9;
+        for(let j=0;j<shoots;j++){
+          const f=(j+.75)/shoots;
+          const signPart=j%2?1:-1;
+          const turn=phi+signPart*(.43+.75*sin(f*PI))+R(-.46,.44);
+          const joint=site(leader,.68+.31*f);
+          const reach=face*R(.52,1.30)*(edge===3?.87:1.0);
+          const loft=edge===2?R(-.35,.35):edge===3?R(-.15,1.37):R(-.16,1.04);
+          const tip=add(joint,polar(turn,reach,loft));
+          const branch=limb(joint,tip,polar(turn+PI/2,R(-.18,.24),.22),R(.013,.029),.006,4,2);
+          const nFan=edge===2?6:5;
+          for(let k=0;k<nFan;k++){
+            const along=(k+.84)/nFan;
+            const angle=turn+(k%2?1:-1)*R(.38,1.43);
+            const stem=site(branch,.26+.74*along);
+            const bud=add(stem,polar(angle,R(.24,.73),edge===2?R(-.18,.32):R(-.43,.67)));
+            limb(stem,bud,[0,.15,0],.011,.0032,2,3);
+            const lobe=bouquet(bud,angle,face*(edge===3?.82:.70)*R(.73,1.21),1);
+            // Shelves follow real horizontal branches, while lime spreads
+            // upward. Control the shape of the terminal fan in its own frame.
+            for(let u=lobe.first;u<lobe.first+lobe.count;u++){
+              const s=sprays[u];
+              const tilt=edge===2?.35:edge===3?.88:.73;
+              s.dir=unit([s.dir[0],s.dir[1]*tilt+(edge===2?-.12:edge===3?.28:.01),s.dir[2]]);
+              s.side=unit(add(s.side,s.dir,-dot(s.side,s.dir)));
+              s.tone*=.86+.25*smooth(8.7,14.5,top);
+              s.width*=edge===2?1.12:edge===3?.88:.97;
+            }
+          }
+        }
       }
     }
     // A juvenile edge beech has very different architecture from its
@@ -523,19 +580,33 @@
     const ancestry=[],clearing=terrain.clearing;
     const spacing=8, R=rand(808147);
     const sx=-sun.x/sun.y, sz=-sun.z/sun.y;
-    function put(x,z,h,k,broad=1,angle=0,light=1,shadeSeed=.5,layered=false) {
-      const type=k%8, gene=FORM[type], tall=h/H, width=tall*broad;
+    function put(x,z,h,k,broad=1,angle=0,light=1,shadeSeed=.5,layered=false,coppice=false,edgeForm=0) {
+      const type=edgeForm?EDGE_SPECIES[edgeForm-1]:k%8, gene=FORM[type], tall=h/H, width=tall*broad;
       const r=(gene[0]+1.11)*width;
       const hue=gene[7], rich=.91+.17*shadeSeed;
       const y=height(x,z)-(x===88&&z===-5?0:.06);
+      // The mountain impostor is pre-lit for an isolated tree. Where broad
+      // woods climb away from the sun, the denser, sky-facing crowns share
+      // a softer light. Compute it once per planted stand, never per frame.
+      const distance2=x*x+z*z;
+      if(distance2>420*420) {
+        const grade=(height(x-14.1,z-18.2)-height(x+14.1,z+18.2))/46;
+        const lee=smooth(-.065,.27,grade);
+        const patch=sin(.0281*x+.0362*z+1.9*sin(.0172*z-.0125*x))
+                   *cos(.0191*z-.0226*x);
+        light*=lerp(1,1.04-.245*lee+.12*patch,smooth(420,780,sqrt(distance2)));
+      }
       // Bark and crown radii are separate, in particular on young regrowth.
       const t={x,z,y,h,r,trunk:(gene[5]+.035)*width,tall,width,angle,k,type,
         red:hue[0]*light*rich,green:hue[1]*light,blue:hue[2]*light*(2-rich),
-        cos:cos(angle),sin:sin(angle),layered};
+        cos:cos(angle),sin:sin(angle),layered,coppice:coppice||tall<.237,edgeForm};
       // Keep the seed parents even when the terrain opens a glade at
       // this point. It must not move any unrelated growth on the next hill.
       const local=x>=-410&&x<=410&&z>=-565&&z<=359;
       if(local&&t.h>6.58)ancestry.push(t);
+      // Consume the same seeds and keep this parent in the succession pass,
+      // but never place a colliding trunk or an opaque foot in the creek.
+      if(local&&terrain.streamBed?.(x,z,.35))return;
       if(clearing) {
         const cell=clearing(x,z);
         if(cell>0) {
@@ -544,7 +615,15 @@
         }
       }
       all.push(t);
-      const ix=floor(x/228),iz=floor(z/228);
+      // A few recovered skyline cards may lie beyond Smooth's last dense
+      // block. Bin that sparse annulus with the nearest inner block on the
+      // same ray; actual per-block bounds still include every real crown.
+      let bx=x,bz=z;
+      if(low){
+        const r2=x*x+(z+112)*(z+112);
+        if(r2>855*855){const f=855/sqrt(r2);bx=x*f;bz=(z+112)*f-112;}
+      }
+      const ix=floor(bx/228),iz=floor(bz/228);
       const key=ix+iz*1024;
       if(!blocks.has(key))blocks.set(key,[]);
       blocks.get(key).push(t);
@@ -600,7 +679,23 @@
       const k=floor(R(0,16)), jitter=R(), wide=R(.844,1.164), yaw=R(-PI,PI);
       const chance=R(), shading=R(.83,1.14), regional=R();
       const p=.94-.72*smooth(578,1168,d);
-      if(margin<=0||cover<.064||chance>margin*p*(.18+.82*rho))continue;
+      if(cover<.064)continue;
+      const density=p*(.18+.82*rho);
+      if(chance>margin*density) {
+        // Keep only an inexpensive subset of the full forest in Smooth mode.
+        // On exposed crests, a missing silhouette matters more than a hidden
+        // tree on the back of a hill. These are the exact same seeded trees,
+        // not extra geometry generated when the camera crosses a distance.
+        if(!low||d>=1265||d<=reach-239)continue;
+        const full=1-smooth(1026,1265,d);
+        if(chance>=full*density)continue;
+        const span=61,dx=span*x/d,dz=span*(z+112)/d;
+        const top=height(x,z)-1.6;
+        const front=top*(1.-span/d)-(height(x-dx,z-dz)-1.6);
+        const back=top*(1.+span/d)-(height(x+dx,z+dz)-1.6);
+        const crest=smooth(-3.2,4.1,min(front,back));
+        if(chance>=lerp(margin,full,.73*crest)*density)continue;
+      }
       if((x-88)*(x-88)+(z+5)*(z+5)<94)continue;
       const zone=.63*sin(x*.047+z*.06)+.37*cos(z*.14-x*.065);
       const h=(10.92+jitter*6.37+zone*2.15+.46*(k%4))*(.71+.29*rho);
@@ -652,30 +747,38 @@
       }
     }
 
-    // Light-seeking outer grove on the southern face of the woodland. Older
-    // trunks stand uphill and younger trees fill the gaps between their crowns.
-    put(-22.88,-127.52,15.63,2,1.06,2.06,.98);
-    put(-18.19,-124.93,13.93,5,1.06,-0.58,.59);
-    put(-14,-126.92,13.41,1,0.92,-1.59,.95);
-    put(-10.91,-125.25,12.27,3,1.15,0.01,.93);
-    put(-13.87,-121.4,9.1,6,0.93,0.34,.78);
-    put(-8.78,-118.39,9.17,7,1.18,1.88,.39);
-    put(-5.96,-122.6,9.82,4,1.08,-0.67,1.12);
-    put(-2.18,-125.69,10.76,2,0.78,-2.48,1.03);
-    put(0.31,-121.2,9.65,5,1.16,-2.68,1.24);
-    put(3.97,-126.37,11.95,1,0.93,-1.52,1.02);
-    put(5.02,-121.15,10.15,6,1.14,0.25,1.26);
-    put(8.52,-125.36,12.39,4,1.16,-0.96,.97);
-    put(11.7,-123.84,12.74,2,0.9,-0.11,.96);
-    put(7.45,-117.69,9.2,7,1.27,-1.67,.76);
-    put(3.53,-117.2,6.50,0,1.14,-.94,.97);
-    put(1.89,-114.3,5.17,2,1.14,.11,.73);
-    put(7.18,-113.34,6.19,2,1.15,-3.04,.94);
-    put(-6.07,-118.8,6.79,4,1.06,2.87,.95);
-    put(-12.6,-117.4,7.19,6,1.12,1.62,.51);
-    put(-7.86,-112.74,4.14,2,1.17,.08,.48);
-    put(3.41,-111.8,4.41,4,1.04,-1.29,.49);
-    put(-0.025,-110.1,3.892,2,1,0.76,1.18,.5,true);
+    // Original forest-edge viewpoint: alternating standards and dark
+    // recesses in three depth layers. Preserve explorable natural gaps
+    // between crowns, rather than filling every front opening with saplings.
+    // x, z, height, species, crown width, yaw, exposure, special scaffold.
+    for(const [x,z,h,k,b,a,light,form] of [
+      [-22.9,-129.3,15.78,2,1.10,2.06,.96,2],
+      [-18.75,-124.9,13.8,5,.88,-.58,.59,0],
+      [-14.45,-128.18,13.43,1,.91,-1.59,1.04,3],
+      [-11.55,-125.9,12.12,3,.84,.15,.98,2],
+      [-14.1,-121.4,8.5,6,1.02,.52,.62,1],
+      [-9.55,-119.4,8.32,7,.93,2.16,.33,1],
+      [-5.48,-125.0,9.85,4,.83,-.67,.88,2],
+      [-1.22,-128.65,12.1,2,.81,2.48,.76,3],
+      [-.63,-121.28,7.82,5,.94,-2.91,.54,1],
+      [3.10,-126.37,12.95,1,.96,-1.22,.97,2],
+      [6.04,-122.1,10.33,6,.86,.27,1.12,1],
+      [9.07,-127.6,14.21,4,1.08,-1.09,.94,2],
+      [12.4,-123.45,12.65,2,1.07,-.29,1.02,1],
+      [8.74,-119.3,8.52,7,1.08,1.92,.75,2],
+      [4.17,-116.7,7.41,0,1.02,-.94,1.08,1],
+      [1.31,-115.3,4.28,2,1.09,.11,.63,0],
+      [8.20,-115.3,5.63,2,1.04,-3.04,.83,2],
+      [-6.81,-117.9,5.18,4,1.03,2.87,.56,0],
+      [-4.3,-122.8,5.67,0,1.28,-1.59,.49,0],
+      [-2.4,-123.9,4.14,2,1.14,.91,.42,0],
+      [2.4,-128.6,6.83,6,1.31,-.34,.47,0],
+      [-11.7,-119.6,4.95,5,1.12,-2.14,.49,0],
+      [-12.9,-116.3,7.32,6,1.00,1.65,.78,2],
+      [-9.1,-111.93,3.83,2,.96,.08,.54,0],
+      [3.82,-111.1,4.13,4,1.02,-1.29,.43,0]
+    ]) put(x,z,h,k,b,a,light,.53,false,false,form);
+    put(-0.74,-110.9,3.78,2,1.02,0.44,1.03,.5,true);
 
     // A sheltered saddle catches a few high old crowns in front of the
     // hazier western ridge. The low apron is younger, narrower birch.
@@ -704,7 +807,10 @@
       [-83.3,-89.6,13.47,2,.87,.82,1.0],[-60.7,-79.2,17.63,2,.89,2.1,1.07],
       [-56.7,-83.9,14.41,7,.97,2.74,.94],[-63.5,-93.5,17.31,4,.86,-.76,.97],
       [-52.6,-95.7,16.18,7,.92,.78,1.04],[-47.7,-91.8,11.02,1,.94,-1.17,.92],
-      [-43.3,-104.6,16.28,3,.91,1.83,.96],[-37.8,-106.5,13.34,2,1.03,.22,1.07],
+      // The meadow-facing lime had a spire above the entire grove. A
+      // lower, spreading oak and a setback beech overlap in depth instead.
+      [-44.7,-105.1,12.46,6,1.24,-.56,.74],[-48.6,-109.4,10.92,2,1.12,.84,.72],
+      [-37.8,-106.5,12.86,2,1.04,.22,.93],
       [-32.2,-111.1,12.12,4,.89,-.61,1.01],[-42.1,-117.8,17.77,0,.94,1.32,.93],
       [-73.6,-69.3,5.27,5,1.17,1.46,.81],[-67.6,-71.7,6.51,2,1.21,.95,.94],
       [-57.3,-78.1,4.84,4,.95,-.35,.93],[-48.6,-88.4,6.12,6,1.1,1.76,.90],
@@ -722,6 +828,39 @@
       const z=-70.2-52.8*t+verge(-9.1,2.4)+thicket;
       put(x,z,h,floor(verge(0,16)),verge(1.05,1.42),verge(-PI,PI),verge(.71,1.15),verge());
     }
+    // A meadow-side tree line is not a fence of bare, equal-height trunks.
+    // Uneven stools of hazel and suckers occupy a few lit gaps in the
+    // existing western margin. Leave openings between colonies, use an
+    // independent seed, and never advance into the central walking meadow.
+    const stools=rand(301428);
+    for(const [x,z,rise,extent] of [
+      [-68.5,-70.3,4.2,5.1],[-56.2,-79.2,3.8,4.4],[-48.1,-86.4,4.9,5.9],
+      [-37.1,-96.8,3.6,4.7],[-28.7,-105.9,4.3,4.1]
+    ]){
+      const size=floor(stools(4.,8.));
+      for(let j=0;j<size;j++){
+        const a=stools(0,TAU),r=sqrt(stools())*extent;
+        const x1=x+r*cos(a),z1=z+.73*r*sin(a);
+        const h=rise*(1.09-.34*r/extent)*stools(.69,1.22);
+        const k=[0,2,4,6,7][floor(stools(0,5))];
+        put(x1,z1,h,k,stools(1.05,1.46),stools(-PI,PI),stools(.83,1.14),stools(),false,true);
+      }
+    }
+    // Moist, sunlit shoulders carry small multi-stem trees, separated by
+    // long clear reaches. Follow this brook only; no riparian models are
+    // added on terrain which does not supply a watercourse.
+    if(terrain.streamAt){
+      for(const [z,bank,offset,h,k,yaw] of [
+        [-8.7,1,1.9,4.7,2,.61],[-7.6,1,3.8,2.4,6,-.93],
+        [-46.7,-1,1.45,4.35,6,-1.23],[-49.2,-1,2.2,2.8,2,.94],
+        [-65.8,1,2.35,5.75,2,.72],[-83.9,-1,3.55,3.2,4,1.61],
+        [-107.6,1,2.4,4.45,0,-.55],[-109.1,1,4.1,2.6,7,2.43]
+      ]){
+        const water=terrain.streamAt(z);
+        if(!water||water.gate<.8)continue;
+        put(water.x+bank*(1.12*water.half+offset),z,h,k,1.12,yaw,1.02,.52,false,true);
+      }
+    }
     return {all,active,blocks,shade};
   }
 
@@ -737,6 +876,10 @@
     varying vec3 vGround;
     varying vec2 vLOD;
     varying vec4 vGlade;
+    varying vec3 vWoodland;
+    #ifdef COPPICE_PROXY
+      varying float vCoppice;
+    #endif
     #include <common>
     #include <fog_pars_vertex>
     void main(){
@@ -753,9 +896,16 @@
 
       float terrainSlope=smoothstep(254.,602.,length(treeRoot.xz+vec2(0.,112.)));
       float western=1.-smoothstep(-425.,-205.,treeRoot.x);
-      float canopyWidth=mix(1.,mix(.437,0.693,western)+.172*(fract(dot(treeRoot.xz,vec2(.71414,.54321)))-.5),terrainSlope);
+      // Exposed hardwoods spread low on the skyline. Narrow cards leave
+      // tall disconnected spikes precisely where the crown field takes over.
+      // Widen the existing cards without adding more instances.
+      float cap=fract(dot(treeRoot.xz,vec2(.71414,.54321)))-.5;
+      float canopyWidth=mix(1.,mix(.594,.742,western)+.14*cap,terrainSlope);
       wp.xz+=side*(position.x*treeWidth*20.72*canopyWidth);
-      wp.y+=(position.y*17.55+8.15)*treeRoot.w*mix(1.,0.785,western*terrainSlope);
+      float crownTop=treeRoot.w*mix(1.,0.785,western*terrainSlope);
+      float exposed=smoothstep(491.,918.,length(treeRoot.xz+vec2(0.,112.)));
+      crownTop-=exposed*.32*max(0.,crownTop-.73);
+      wp.y+=(position.y*17.55+8.15)*crownTop;
 
 
       // Sheltered and wind-exposed crowns lean on different axes. Roots
@@ -776,8 +926,19 @@
       vec2 west=(treeRoot.xz+vec2(229.,327.))/vec2(142.,159.);
       vGlade=vec4(1.-smoothstep(.035,1.,dot(terrace,terrace)),
                   1.-smoothstep(.013,1.,dot(west,west)),age,western*terrainSlope);
+      vec2 spur=treeRoot.xz-vec2(821.,-613.);
+      vec2 east=vec2(dot(spur,vec2(.61,.79))/191.,dot(spur,vec2(.79,-.61))/365.);
+      float westLight=smoothstep(389.,631.,-treeRoot.x)*(1.-smoothstep(291.,624.,-treeRoot.z));
+      float groups=sin(dot(treeRoot.xz,vec2(.064,.046))+
+                       1.4*sin(dot(treeRoot.xz,vec2(.021,-.032))))*
+                   cos(dot(treeRoot.xz,vec2(.037,-.058)));
+      vWoodland=vec3(groups*terrainSlope,westLight,1.-smoothstep(.085,1.,dot(east,east)));
       vTint=treeTint.rgb;
       float atlas=treeTint.a;
+      #ifdef COPPICE_PROXY
+        vCoppice=step(15.5,atlas);
+        atlas-=16.*vCoppice;
+      #endif
       vUV=(vec2(mod(atlas,4.),3.-floor(atlas*.25))+uv)*.25;
       vLOD=vec2(blend,d);
       vec4 mvPosition=viewMatrix*vec4(wp,1.);
@@ -819,14 +980,54 @@
     }`;
   const F_FAR=COMMON_FS+`
     varying vec4 vGlade;
+    varying vec3 vWoodland;
+    #ifdef COPPICE_PROXY
+      uniform sampler2D uCoppice;
+      varying float vCoppice;
+    #endif
     void main(){
-      vec4 stamp=texture2D(uMap,vUV,mix(-.41,-0.77,vGlade.w));
+      // Match the near bough handover, then integrate bright sub-pixel
+      // leaf glints at ridge distance instead of etching a sharp rim.
+      float footprint=smoothstep(294.,856.,vLOD.y);
+      float nearBias=mix(-.04,-.41,smoothstep(146.,240.,vLOD.y));
+      float lodBias=mix(mix(nearBias,-.77,vGlade.w),mix(-.16,.09,vGlade.w),footprint);
+      #ifdef COPPICE_PROXY
+        vec4 stamp=vCoppice>.5?texture2D(uCoppice,vUV,lodBias):texture2D(uMap,vUV,lodBias);
+      #else
+        vec4 stamp=texture2D(uMap,vUV,lodBias);
+      #endif
 
-      float a=mix(.382,.301,smoothstep(82.,439.,vLOD.y));
+      // A low-resolution atlas tile can pick up a single broken stripe
+      // from its neighbour's crown while the viewer crosses this band.
+      // Resolve an empty gutter in UV space, never as pixels stuck to sky.
+      if(vLOD.y<159.){
+        vec2 atlasFoot=4.*vUV, tile=fract(atlasFoot);
+        vec2 border=min(tile,1.-tile);
+        float guard=clamp(.65*max(fwidth(atlasFoot.x),fwidth(atlasFoot.y)),.0025,.043);
+        if(min(border.x,border.y)<guard)discard;
+      }
+
+      float a=mix(.382,.301,smoothstep(82.,439.,vLOD.y))-.018*footprint;
       float coverage=1.;
       #ifdef COVERAGE
         if(stamp.a<a-.15)discard;
-        coverage=smoothstep(a-.15,a+.15,stamp.a)*smoothstep(0.,.66,vLOD.x);
+        coverage=smoothstep(a-.15,a+.15,stamp.a);
+        #ifdef SMOOTH_TRANSITION
+          // The economy band starts close enough to expose the repeated
+          // subpixel MSAA mask of a uniformly fading sheet. Reveal coherent
+          // leaf patches in atlas space and reserve MSAA for the real edges.
+          if(vLOD.x<.995){
+            vec2 leaf=4.*vUV;
+            float phase=vGlade.z*6.283;
+            float veins=sin(leaf.x*34.7+leaf.y*19.3+phase)*
+                        cos(leaf.y*39.2-leaf.x*24.7-phase);
+            float reveal=clamp(.24+.79*stamp.g+.192*veins+.074*(1.-stamp.a),.042,.90);
+            if(reveal>smoothstep(.05,.86,vLOD.x))discard;
+          }
+          if(coverage<.087)discard;
+        #else
+          coverage*=smoothstep(0.,.66,vLOD.x);
+        #endif
       #else
         if(stamp.a<a)discard;
         if(vLOD.x<.94) {
@@ -866,7 +1067,14 @@
       
       outColor+=vGlade.x*vec3(.0099,.0153,.0095)*dispersal;
       outColor+=vGlade.w*vec3(.00091,.00121,.00305)*dispersal;
-      outColor+=(outColor-vec3(.003,.0067,.009))*vGlade.w*.59;
+      outColor+=(outColor-vec3(.003,.0067,.009))*vGlade.w*(.59-.47*vWoodland.y);
+      // The silver rim of a single baked tree should not outline every
+      // tree on a mountain. Light entire groups before atmospheric fog;
+      // keep the sunward pasture woodland greener than the cool saddle.
+      outColor*=1.+(.47*vWoodland.x-.285*vWoodland.z)*hill;
+      float windward=vWoodland.y*hill;
+      outColor*=mix(vec3(1.),vec3(1.05,1.13,.77),windward);
+      outColor+=vec3(.0251,.0435,.0120)*windward*dispersal;
       outColor=max(outColor,vec3(.0005,.0011,.0003));
       outColor+=vGlade.y*vec3(.0048,.0087,-.00023);
       // A fully sun-exposed margin shows broad, softly lit leaf masses.
@@ -875,6 +1083,13 @@
       float middle=smoothstep(.0012,.022,outColor.g)*(1.-smoothstep(.036,.073,outColor.g));
       float fleck=smoothstep(.042,.106,outColor.g);
       outColor*=vec3(1.)+openStand*(vec3(.31,.33,.23)*middle-vec3(.36,.379,.32)*fleck);
+      // The baked isolated crown does not include green light reflected
+      // by the surrounding floor. In the first proxy band let it reach the
+      // darker lower boughs, leaving sunlit leaves and distant ridges alone.
+      float nearEdge=smoothstep(42.,105.,vLOD.y)*(1.-smoothstep(150.,229.,vLOD.y));
+      float foot=1.-smoothstep(.16,.76,fract(4.*vUV.y));
+      float shade=1.-smoothstep(.003,.055,outColor.g);
+      outColor+=vec3(.0036,.0051,.0017)*nearEdge*(.39+.61*foot)*shade;
     `+COVERAGE_END;
   function buildForest(ctx) {
     const {THREE:T,scene,camera,terrain}=ctx;
@@ -911,11 +1126,16 @@
       return tex;
     }
     const maps={crown:getMap('crown')};
+    if(atlas.coppice)maps.coppice=getMap('coppice');
     const haze=world.MeadowSky?.getCloudPattern?.(T)||getMap('empty',0);
     const cfg=ctx.treeBudget||{};
-    const focus=max(1.35,min(6,cfg.focus??(low?2.45:3.72)));
-    const shootRange=max(12,focus+9,min(61,cfg.shoots??(low?19.1:35.7)));
-    const clusterRange=max(shootRange+13,min(103,cfg.clusters??(low?40.5:61.5)));
+    // Smooth retains its short near-leaf budget. High keeps the entire
+    // layered spray crown from the silhouette handover all the way in.
+    const focus=max(1.35,min(low?6:8,cfg.focus??(low?2.45:7.25)));
+    const shootRange=max(12,focus+9,min(61,cfg.shoots??(low?19.1:36.8)));
+    // The distant silhouette and the full spray share this radius so
+    // extending the preferred crown never leaves an empty band between them.
+    const clusterRange=max(shootRange+(low?13:12),min(103,cfg.clusters??(low?40.5:65.5)));
     const radii=new T.Vector4(focus,shootRange,clusterRange,min(shootRange,cfg.wood??(low?8.6:12.4)));
     const clock={value:0}, shared={uCloud:{value:haze},uTime:clock,uRadii:{value:radii},uSun:{value:sun},uEye:{value:camera.position}};
     function uniforms(slot,light=false) {
@@ -925,9 +1145,10 @@
     const plane=new T.PlaneGeometry(1,1);
     const coverage=!!ctx.renderer.getContext().getContextAttributes()?.antialias;
     const material=keep(new T.ShaderMaterial({
-      defines:coverage?{COVERAGE:1}:{},alphaToCoverage:coverage,
+      defines:{...(coverage?{COVERAGE:1}:{}),...(low&&coverage?{SMOOTH_TRANSITION:1}:{}),...(maps.coppice?{COPPICE_PROXY:1}:{})},alphaToCoverage:coverage,
       name:'Crown · distant sunlight',vertexShader:V_FAR,fragmentShader:F_FAR,side:T.DoubleSide,
-      uniforms:uniforms('crown'),fog:true
+      extensions:{derivatives:true}, // The frame gutter uses fwidth on the WebGL 1 path too.
+      uniforms:{...uniforms('crown'),uCoppice:{value:maps.coppice||maps.crown}},fog:true
     }));
     const normalTex=!!atlas.crown;
     const ridges=[],skyline=new T.Frustum(),vp=new T.Matrix4();
@@ -945,7 +1166,10 @@
       for(let j=0;j<N;j++){
         const t=block[j];
         roots[4*j]=t.x;roots[4*j+1]=t.y;roots[4*j+2]=t.z;roots[4*j+3]=t.tall;
-        hue[4*j]=t.red;hue[4*j+1]=t.green;hue[4*j+2]=t.blue;hue[4*j+3]=t.k;
+        hue[4*j]=t.red;hue[4*j+1]=t.green;hue[4*j+2]=t.blue;
+        // The near 3D stool/juvenile has a matching distant silhouette,
+        // not an unrelated mature tree scaled down to shrub height.
+        hue[4*j+3]=maps.coppice&&(t.coppice||t.layered||t.edgeForm)?16+(t.edgeForm?8+t.edgeForm:t.layered?8:t.type):t.k;
         // A camera-facing plane rotates through 360 degrees. Bound the
         // full radius, both crown tilts, and the complete wind excursion.
         width[j]=t.width;
@@ -1102,7 +1326,29 @@
     }
     return geo;
   }
-  function crownGeometry(T,keep,shape,cache,coarse,localLight=false){
+  // Lighting on a reduced bough is a footprint, not a single ray. A
+  // near-middistance shoot card represents many individual blades: share
+  // part of its siblings' irradiance to keep sunlit fans together. Mix in
+  // energy space: the leaf shaders square visibility for diffuse contrast.
+  // The actual close leaf still uses the unfiltered survey for fine shadows.
+  function boughExposure(shape, raw) {
+    const filtered=new Uint8Array(raw);
+    const power=new Float64Array(5);
+    for(const t of shape.tufts){
+      if(t.count<2)continue;
+      power.fill(0);
+      const last=t.first+t.count;
+      for(let j=t.first;j<last;j++)for(let c=0;c<5;c++){
+        const v=raw[5*j+c];power[c]+=v*v/t.count;
+      }
+      for(let j=t.first;j<last;j++)for(let c=0;c<5;c++){
+        const v=raw[5*j+c];
+        filtered[5*j+c]=Math.round(sqrt(lerp(v*v,power[c],c===0?.18:.36)));
+      }
+    }
+    return filtered;
+  }
+  function crownGeometry(T,keep,shape,cache,coarse){
     const w=meshWriter(T,keep,true,!coarse);
     const members=coarse?shape.tufts:shape.sprays;
     for(let j=0;j<members.length;j++){
@@ -1124,8 +1370,8 @@
           const x=k===0||k===3?0:1,y=k<2?0:1;
           const p=add(add(c,wide,x-.5),tall,y-.5);
           let open=sky,solar=vis;
-          if(localLight&&s.count>1){
-            // Preserve shade pockets on an economical bough card by assigning
+          if(coarse&&s.count>1){
+            // Preserve shade pockets on each bough card by assigning
             // each corner the measured lighting of the shoots closest to it,
             // not the uniform mean for the entire clump. Same GPU attributes.
             const response=[0,0,0,0];
@@ -1164,6 +1410,36 @@
     return w.close();
   }
 
+  // A crown still occupies many screen pixels just past its full-bough
+  // cutoff. Give that small middle band real parallax with a few true 3D
+  // branch fans from the baked scaffold instead of another full tree.
+  // Eight tiny shared prototypes; no runtime grammar build or new texture.
+  const RIM_LIMIT=158, RIM_HEIGHT_RATIO=10.4;
+  function rimGeometry(T,keep,packed) {
+    const bytes=Uint8Array.from(atob(packed),c=>c.charCodeAt(0));
+    const data=new DataView(bytes.buffer),w=meshWriter(T,keep,true);
+    for(let o=0;o+17<=bytes.length;o+=17){
+      const center=[0,2,4].map(d=>data.getInt16(o+d,true)*.01);
+      const az=bytes[o+6]*(TAU/255)-PI,rise=2*bytes[o+7]/255-1;
+      const length=bytes[o+8]/64,tone=bytes[o+9]/127,seed=bytes[o+10]/255,type=bytes[o+11];
+      const sky=bytes[o+12]/255,sun=[13,14,15,16].map(k=>bytes[o+k]/255);
+      for(let b=0;b<2;b++){
+        const angle=az+(b?1:-1)*(.29+.36*seed);
+        const side=polar(angle+PI/2,length*(b?1.32:1.75));
+        const forward=unit(polar(angle,1,.50+.35*rise+.27*(seed-.5)));
+        const tall=scaled(forward,length*(b?1.04:1.32));
+        const n=unit(cross(side,tall)),at=add(center,forward,(b?.39:.13)*length);
+        const frame=type+8*b;
+        for(let j=0;j<4;j++){
+          const u=j===0||j===3?0:1,v=j<2?0:1;
+          const p=add(add(at,side,u-.5),tall,v-.5);
+          const id=w.vertex(p,n,((frame%4)+u)*.25,(3-floor(frame/4)+v)*.25,sky,.42*v,tone,seed,sun,[type,0,0]);
+          if(j===3)w.quad(id-3,id-2,id-1,id);
+        }
+      }
+    }
+    return w.close();
+  }
   // Preserve the outermost blade silhouettes of each terminal group in 3D.
   // Exposed sprays are selected from the same five-ray survey as the interior
   // canopy, not from camera-facing geometry. Both ages share real sockets.
@@ -1280,7 +1556,7 @@
     return w.close();
   }
   const V_FOLIAGE=`
-    #ifdef SHORT_RANGE
+    #if defined(SHORT_RANGE) || defined(MID)
       varying float vRelativeDistance;
     #endif
     attribute vec4 life;
@@ -1301,6 +1577,7 @@
       attribute vec3 sprigBase;
     #endif
     uniform vec4 uRadii;
+    uniform vec3 uSun;
     uniform vec3 uEye;
     uniform float uTime;
     varying vec2 vUV;
@@ -1309,6 +1586,9 @@
     varying vec2 vLOD;
     varying vec3 vN;
     varying vec4 vLight;
+    #ifdef RIM_LOD
+      varying vec2 vCrownUV;
+    #endif
     #include <common>
     #include <fog_pars_vertex>
     #ifndef TREE_DEPTH
@@ -1339,7 +1619,7 @@
       float tall=length(m[1]);
       float span=clamp(tall,.65,1.17);
       float d=distance(uEye.xz,root.xz);
-      #ifdef SHORT_RANGE
+      #if defined(SHORT_RANGE) || defined(MID)
         vRelativeDistance=d/span;
       #endif
       float flutter=0.;
@@ -1355,6 +1635,18 @@
         else vUV.y=.5*(uv.y+step(0.651,tall));
       #endif
       vTint=instanceColor;
+      #ifdef RIM_LOD
+        // The extra 4 in this proxy-only colour slot distinguishes the two
+        // baked mature forms of a species; restore the true blue before use.
+        float alt=step(3.,vTint.b);
+        vTint.b-=4.*alt;
+        float model=sprigBase.x+8.*alt;
+        vec2 face=(root.xz-uEye.xz)/max(.001,d);
+        vec2 side=vec2(-face.y,face.x);
+        vec2 tile=clamp(vec2(.5+dot(wp.xz-root.xz,side)/(20.72*length(m[0])),
+          .5+((wp.y-root.y)/tall-8.15)/17.55),vec2(.007),vec2(.993));
+        vCrownUV=(vec2(mod(model,4.),3.-floor(model*.25))+tile)*.25;
+      #endif
       #ifdef MICRO
         // The visibility cache is stored in the instance colour channel.
         vTint=vec3(instanceColor.z*life.z);
@@ -1374,11 +1666,15 @@
         #else
           float transfer=smoothstep(.79*uRadii.y*span,uRadii.y*span,d);
         #endif
-        #ifndef WOOD
+        #if !defined(WOOD) && !defined(ENTIRE_CROWN)
           transfer=smoothstep(0.58*life.w,0.42+0.58*life.w,transfer);
           cut=smoothstep(.59*life.w,.41+.59*life.w,cut);
         #endif
-        #ifdef MID
+        #ifdef ENTIRE_CROWN
+          // The two visible components are drawn from the same real shoot
+          // sockets and hand over only to the whole-crown silhouette.
+          vLOD=vec2(cut,1.);
+        #elif defined(MID)
           vLOD=vec2(cut,transfer);
         #else
           vLOD=vec2(transfer,1.);
@@ -1405,6 +1701,15 @@
           float direct=dot(exposure,blend*blend);
           vLight=vec4(life.x,direct,life.w,position.y*(1./15.));
           vTint*=life.z;
+          #ifdef CANOPY_RELIEF
+            // A resolved terminal has its own normals; a screen-sized bough
+            // also sees the lit / sheltered side of the crown envelope. This
+            // low-frequency layer ties tiny glints into branching light masses.
+            vec3 envelope=normalize(m*vec3(position.x*.16,.49+.062*(position.y-8.),position.z*.16));
+            float sunward=smoothstep(-.51,.85,dot(envelope,uSun));
+            vLight.y*=mix(.88,1.10,sunward);
+            vTint*=mix(vec3(.94,.96,.96),vec3(1.09,1.14,1.04),sunward);
+          #endif
           phase=life.w*6.2832;
           flutter=life.y*.013;
           #ifdef SPRAY
@@ -1429,11 +1734,18 @@
             float roll=sin(phase+uTime*2.83+wp.x*.89-wp.z*.65);
             n=normalize(n+vec3(.091,-.042,.105)*(roll*life.y));
           #endif
-          #if defined(SPRAY) || defined(TIPS)
+          #if (defined(SPRAY) || defined(TIPS)) && !defined(ENTIRE_CROWN)
             vec3 q=(instanceMatrix*vec4(sprigBase,1.)).xyz;
             vLOD.y=focusTransition(q);
           #endif
         #endif
+      #endif
+      #ifdef RIM_LOD
+        float start=uRadii.z*span;
+        float end=min(${RIM_LIMIT.toFixed(1)},tall*${(15*RIM_HEIGHT_RATIO).toFixed(1)});
+        float fadeIn=smoothstep(start*(.81+.08*life.w),start*1.03,d);
+        float fadeOut=smoothstep(end*(.77+.08*life.w),end,d);
+        vLOD=vec2(fadeOut,fadeIn);
       #endif
       #ifdef SUN_DEPTH
         // At this footprint the regular shadow tile resolves one twig for
@@ -1492,7 +1804,10 @@
       gl_FragColor=packDepthToRGBA(gl_FragCoord.z);
     }`;
   const F_FOLIAGE=COMMON_FS+`
-    #ifdef SHORT_RANGE
+    #ifdef MID
+      uniform vec4 uRadii;
+    #endif
+    #if defined(SHORT_RANGE) || defined(MID)
       varying float vRelativeDistance;
     #endif
     #ifdef SPRAY
@@ -1501,6 +1816,9 @@
     #endif
     varying vec3 vN;
     varying vec4 vLight;
+    #ifdef RIM_LOD
+      varying vec2 vCrownUV;
+    #endif
     #include <packing>
     #include <shadowmap_pars_fragment>
     #if defined(MICRO) || defined(WOOD)
@@ -1528,6 +1846,24 @@
         step(d+dz.x+dz.y,texture2D(uFineDepth,st+vec2(stepSize)).x),f.x),f.y);
       return mix(li,fallback,smoothstep(.387,.497,edge));
     }
+    #endif
+    #if defined(SPRAY) || defined(TIPS)
+    // A pixel can span both halves of a curved, waxy leaf. Integrate the
+    // roughness of its footprint rather than returning a white pinprick
+    // from a single interpolated normal. No extra textures or passes.
+    float bladeGlint(vec3 n,vec3 halfVector){
+      #ifndef CANOPY_RELIEF
+        return pow(max(0.,dot(n,halfVector)),18.);
+      #else
+      vec3 dx=dFdx(n),dy=dFdy(n);
+      float variance=clamp(.24*(dot(dx,dx)+dot(dy,dy)),0.,.20);
+      float rough=18./(1.+18.*variance);
+      return (rough+2.)*.05*pow(max(0.,dot(n,halfVector)),rough);
+      #endif
+    }
+    #endif
+    #ifdef RIM_LOD
+      uniform sampler2D uCrown;
     #endif
     float sunlight(float baked){
       #if defined(SPRAY) || defined(TIPS)
@@ -1574,8 +1910,17 @@
           vec4 stamp=vUV.y>1.5?texture2D(uTerminal,vec2(vUV.x,vUV.y-2.),.29):texture2D(uMap,vUV,.29);
           float broadside=abs(dot(normalize(vN),normalize(cameraPosition-vGround)));
           float oblique=1.-smoothstep(.056,.427,broadside);
+        #elif defined(RIM_LOD)
+          vec4 stamp=texture2D(uMap,vUV,.19);
         #else
           vec4 stamp=texture2D(uMap,vUV,-.41);
+        #endif
+        #ifdef BUNCH
+          // The bough sheets meet at atlas borders; exclude a half-sample
+          // gutter to keep their alpha fog from forming a free-floating line.
+          vec2 tc=4.*vUV, tile=fract(tc);
+          vec2 border=min(tile,1.-tile);
+          if(min(border.x,border.y)<clamp(.58*max(fwidth(tc.x),fwidth(tc.y)),.002,.034))discard;
         #endif
         #ifdef MID
           float threshold=.359;
@@ -1739,7 +2084,7 @@
           float incident=max(0.,lam)+back*(.47+.31*forward)*mass;
           float direct=energy*(.31+.69*energy);
           float ambient=.006+.161*sky*sky;
-          float highlight=pow(max(0.,dot(n,normalize(eye+uSun))),18.);
+          float highlight=bladeGlint(n,normalize(eye+uSun));
           vec3 gild=vec3(.96,.95,.763)*(.38+.49*sheen)*highlight;
           outColor=coat*(vec3(.81,.98,.89)*ambient+vec3(1.,1.,.83)*(1.782*direct*incident));
           outColor+=coat*vec3(.085,.35,.015)*back*direct*mass;
@@ -1766,15 +2111,20 @@
           float p=clamp(baked,0.,1.);
           float nearMix=1.-smoothstep(6.7,18.,distance(vGround,cameraPosition));
           float direct=mix(p,vis,nearMix*.76);
-          direct*=.065+.935*direct;
+          // A measured visibility of 0.35 is partly open to the sky.
+          // Squaring it throughout the entire tree made the young exposed
+          // rim look as dark as wood under two overlapping older boughs.
+          float outerLight=smoothstep(.67,.91,vLight.w)*(.74+.26*smoothstep(.13,.62,sky));
+          direct*=mix(.065+.935*direct,.84+.16*direct,outerLight);
           float light=max(0.,angle)+max(0.,-angle)*branch*(.41+.34*forward+.25*tender);
-          float gloss=pow(max(0.,dot(blade,normalize(eye+uSun))),18.);
+          float gloss=bladeGlint(blade,normalize(eye+uSun));
           float wet=pow(max(0.,1.-dot(eye,blade)),2.);
           
           float crown=smoothstep(.34,.87,vLight.w);
           vec3 spec=vec3(.99,.961,.727)*(.282+.263*wet)*gloss*max(.068,p)*branch;
           spec*=.31+.69*vTint.g;
-          float indirect=.004+.169*sky*sky*(.91+.28*blade.y);
+          float diffuseSky=mix(sky*sky,sky,outerLight*(.68+.21*blade.y));
+          float indirect=.004+.169*diffuseSky*(.91+.28*blade.y);
           vec3 diffuse=leaf*(vec3(.78,.93,1.15)*indirect+vec3(1.,.992,.81)*(1.27*light*direct));
           vec3 glint=vec3(.061,.053,.045)*smoothstep(.038,.188,diffuse.g);
           outColor=(diffuse+spec+glint)*cloudShade()+vec3(.004,.006,.009)*wet*sky;
@@ -1796,6 +2146,12 @@
             float fill=sky*(1.-.56*direct)*smoothstep(.0008,.022,outColor.g)*(1.-smoothstep(.065,.19,outColor.g));
             outColor+=vec3(.0051,.0093,.0021)*fill;
           }
+          // Occluded lower growth has very little of that secondary sky
+          // illumination. Keep its dark openings even beside bright tips.
+          float sheltered=(1.-smoothstep(.60,.82,vLight.w))*(1.-smoothstep(.023,.079,outColor.g));
+          outColor*=1.-.28*sheltered;
+          float recess=(1.-smoothstep(.19,.62,sky))*(1.-smoothstep(.13,.5,direct));
+          outColor*=1.-.33*recess*(.31+.69*(1.-smoothstep(.66,.88,vLight.w)));
         #else
           // The coarser boughs already contain per-leaf occlusion and glints.
           // Their directional response comes from the same five-ray cache.
@@ -1821,6 +2177,17 @@
             outColor+=vec3(.00065,.0016,.00071)*(.91-.61*sky);
             float filled=(.42+.58*sky)*(1.-.4*vis)*smoothstep(.0006,.02,outColor.g)*(1.-smoothstep(.069,.20,outColor.g));
             outColor+=vec3(.0063,.0109,.0023)*filled;
+            #ifndef RIM_LOD
+              // As a bough resolves into a full crown, its geometric holes
+              // stop contributing independent dark samples. Restore the soft
+              // inter-leaf bounce seen in that proxy, in its transfer band
+              // only; nearby bark hollows and the ridge grade stay intact.
+              float handover=smoothstep(.60*uRadii.z,.97*uRadii.z,vRelativeDistance);
+              float pocket=smoothstep(.0007,.015,outColor.g)*(1.-smoothstep(.067,.20,outColor.g));
+              outColor+=vec3(.0072,.0123,.0036)*handover*(.32+.68*sky)*pocket;
+            #endif
+            float recess=(1.-smoothstep(.17,.61,sky))*(1.-smoothstep(.19,.55,vis));
+            outColor*=1.-.29*recess*(.29+.71*(1.-crownHeight));
             #ifdef SHORT_RANGE
               // On economy devices this layer takes over at half the usual
               // distance. There the observer still sees shaded recesses of
@@ -1839,6 +2206,19 @@
             #endif
           #endif
         #endif
+      #endif
+      #ifdef RIM_LOD
+        // A three-dimensional tip emerging from a distant, prelit crown
+        // must inherit that crown's broad light pattern. Reproject into the
+        // same atlas cell; keep the fine live texture and motion, but do
+        // not stick isolated white spots into an otherwise shaded bough.
+        vec4 under=texture2D(uCrown,vCrownUV,.86);
+        vec3 base=srgbToLin(under.rgb/max(.01,under.a))*vTint;
+        float target=max(.0013,dot(base,vec3(.24,.745,.075))-.0068);
+        float lum=dot(outColor,vec3(.213,.715,.072));
+        float match=clamp((target+.003)/(lum+.003),.26,1.31);
+        float covered=smoothstep(.12,.67,under.a);
+        outColor*=mix(.69,mix(1.,match,.86),covered);
       #endif
     `+COVERAGE_END;
   // Foliage smaller than a normal shadow-map texel needs its own light-space
@@ -1962,10 +2342,9 @@
     const batch=[],models=[],matrices=new T.Matrix4(),matColor=new T.Color();
     const eye=ctx.camera.position,dir=new T.Vector3(),prev=new T.Vector3(1e8,1e8,1e8);
     const rotation=new T.Quaternion(),previousRotation=new T.Quaternion();
-    const budget=floor(max(72,min(660,ctx.treeBudget?.leaves??(low?117:222)))), outer=radii.x;
-    // A mature spray carries dozens of blades and secondary axes. A
-    // coppiced one has fewer; budget their actual surface cost separately.
-    const shortCost=low?0.524:0.451;
+    // Only the Smooth preset still budgets individual near leaf shoots.
+    const budget=floor(max(72,min(660,ctx.treeBudget?.leaves??117))), outer=radii.x;
+    const shortCost=.524;
     const bins=new Map(),scale=55;
     for(const t of data.active) {
       const key=floor(t.x/scale)+floor(t.z/scale)*1024;
@@ -1983,6 +2362,7 @@
         alphaToCoverage:!!(coverage&&!defs.WOOD),
         uniforms:Object.assign(uniforms(slot,true),light.uniforms),fragmentShader:F_FOLIAGE
       }));
+      if(defs.RIM_LOD)return {paint,depth:null}; // Entirely outside the local shadow crop.
       const depth=keep(new T.ShaderMaterial({...common,
         name:'Crown · shadow '+slot,defines:{...defs,TREE_DEPTH:1},
         uniforms:uniforms(slot),fragmentShader:F_SHADOW
@@ -1998,15 +2378,15 @@
       return {paint,depth};
     }
     const bark=surface('bark',{WOOD:1}),midbark=surface('bark',{WOOD:1,MID:1});
-    const leaves=surface('leaf',{MICRO:1}),boughs=surface('bunch',low?{BUNCH:1,MID:1,SHORT_RANGE:1}:{BUNCH:1,MID:1});
-    const detail=surface('spray',{SPRAY:1});
+    const leaves=low?surface('leaf',{MICRO:1}):null,boughs=surface('bunch',low?{BUNCH:1,MID:1,SHORT_RANGE:1}:{BUNCH:1,MID:1,CANOPY_RELIEF:1});
+    const detail=surface('spray',low?{SPRAY:1}:{SPRAY:1,CANOPY_RELIEF:1,ENTIRE_CROWN:1});
     // The additional independent tip normals use a thirteenth attribute.
     // Keep the full geometric blades on constrained devices, omitting only
     // this extra intermediate band when the adapter cannot bind it.
     const tipDensity=ctx.renderer.capabilities.maxAttributes<13?0:
       clamp(ctx.treeBudget?.tips??(low?0:.47));
-    const tipMaterial=tipDensity?surface('leaf',{TIPS:1}):null;
-    function make(geo,shader,limit,level) {
+    const tipMaterial=tipDensity?surface('leaf',low?{TIPS:1,CANOPY_RELIEF:1}:{TIPS:1,CANOPY_RELIEF:1,ENTIRE_CROWN:1}):null;
+    function make(geo,shader,limit,level,lightCaster=true) {
       const mesh=keep(new T.InstancedMesh(geo,shader.paint,limit));
       mesh.name='Лес · '+level;
       mesh.castShadow=false;mesh.receiveShadow=true;
@@ -2017,24 +2397,26 @@
       mesh.instanceColor.setUsage(T.DynamicDrawUsage);
       mesh.userData.capacity=limit;
       mesh.renderOrder=level===0?-3:level===1?-2:-1;
-      light.register(mesh);batch.push(mesh);container.add(mesh);return mesh;
+      if(lightCaster)light.register(mesh);
+      batch.push(mesh);container.add(mesh);return mesh;
     }
     function get(k){
       if(models[k])return models[k];
       const shape=treeSkeleton(k<8?k:k+8);
       const cache=new Uint8Array(shape.sprays.length*5).fill(89);
       cache.set(Uint8Array.from(atob(atlas.visibility[k]),x=>x.charCodeAt(0)).subarray(0,cache.length));
-      const info={shape,cache};
-      info.bough=make(crownGeometry(T,keep,shape,cache,true,low),boughs,280,2);
+      const cardLight=low?cache:boughExposure(shape,cache);
+      const info={shape,cache,cardLight};
+      info.bough=make(crownGeometry(T,keep,shape,cardLight,true),boughs,280,2);
       info.trunk=make(woodGeometry(T,keep,shape,true),midbark,280,0);
       models[k]=info;
       return info;
     }
     function branch(set) {
       if(set.twig)return;
-      set.twig=make(crownGeometry(T,keep,set.shape,set.cache,false),detail,232,1);
+      set.twig=make(crownGeometry(T,keep,set.shape,set.cardLight,false),detail,232,1);
       set.wood=make(woodGeometry(T,keep,set.shape,false),bark,96,0);
-      if(tipMaterial)set.tips=make(sunLeaves(T,keep,set.shape,set.cache,set.shape.layered?min(1.,tipDensity*1.72):tipDensity),tipMaterial,232,1);
+      if(tipMaterial)set.tips=make(sunLeaves(T,keep,set.shape,set.cardLight,set.shape.layered?min(1.,tipDensity*1.72):tipDensity),tipMaterial,232,1);
     }
     const bladeCache=new Map();
     function macro(set,coppice=false){
@@ -2047,6 +2429,9 @@
       set[key]=specimens.map(variant=>make(leafGeometry(T,keep,set.shape.type,variant,low),leaves,maximum,1));
       bladeCache.set(id,set[key]);
       return set[key];
+    }
+    function modelFor(t) {
+      return get(t.edgeForm&&atlas.visibility?.length>=20?16+t.edgeForm:t.layered&&atlas.visibility?.[16]?16:t.type+(t.coppice?8:0));
     }
     // Compact the draw lists independently for the eye, the 52m light tile
     // and the small floating leaf tile. A stand behind the camera can still
@@ -2174,16 +2559,18 @@
           const view=sees(t.x,y,t.z,rx,ry,.38+d*.058);
           const lightHit=d<span*1.65+rx&&inLight(dx,dy,dz,rx,ry,span+.56);
           const slip=fine&&d<25+rx&&inLight(dx,dy,dz,rx,ry,4.52);
-          const close=d<t.r*1.28+outer+1.4;
+          const close=low&&d<t.r*1.28+outer+1.4;
           if(!view&&!lightHit&&!slip&&!close)continue;
-          const set=get(t.layered&&atlas.visibility?.[16]?16:t.type+(t.tall<.237?8:0));
           const A=t.cos*t.width,B=t.sin*t.width;
           matrices.set(A,0,B,t.x,0,t.tall,0,t.y,-B,0,A,t.z,0,0,0,1);
           matColor.setRGB(t.red,t.green,t.blue);
+          const set=modelFor(t);
           if(view){
-            if(d>size*radii.y*.79-.38)push(set.bough);
+            // The broad approximate crown is only painted by Smooth.
+            // High still uses it in the light pass below, never in the eye.
+            if(low&&d>size*radii.y*.79-.38)push(set.bough);
             if(d>size*radii.w-.38)push(set.trunk);
-            if(d<=size*radii.y+.38){
+            if(d<=size*(low?radii.y:radii.z)+.38){
               branch(set);
               push(set.twig);
               if(set.tips)push(set.tips);
@@ -2233,7 +2620,7 @@
         }
       }
       radii.x=outer;
-      if(nearby.length>budget){
+      if(low&&nearby.length>budget){
         nearby.sort((a,b)=>a.q-b.q);
         // Keep this selection independent of the viewing direction: moving
         // the eye in place must not change the active foliage elsewhere.
@@ -2250,7 +2637,7 @@
       }
       for(const v of nearby) {
         const {t,spr,x,y,z,k,A,B,set}=v;
-        if(v.q>(radii.x+.18)**2)continue;
+        if(low&&v.q>(radii.x+.18)**2)continue;
         const a=scaled(spr.side,spr.width), b=scaled(spr.dir,spr.l), c=scaled(cross(spr.side,spr.dir),spr.l);
         // Match the supple downward bend on the juvenile sheet so a real
         // close shoot emerges from exactly the same branch socket.
@@ -2312,14 +2699,14 @@
     function warmup(){
       const set=get(0);
       branch(set);
-      macro(set);
+      if(low)macro(set);
     }
     return {update,warmup};
   }
 
   function build(ctx) { return buildForest(ctx); }
   if(typeof module!=='undefined' && module.exports && typeof document==='undefined'){
-    module.exports={shootBoxes,nearShootBox,SHOOT_BLOCK,forestLayout,makeSprig,sprayPoint,treeSkeleton,rand,unit,add,minus,scaled,dot,cross,length,mid,polar,clamp,smooth,FORM,H,SUN};
+    module.exports={EDGE_SPECIES,boughExposure,shootBoxes,nearShootBox,SHOOT_BLOCK,forestLayout,makeSprig,sprayPoint,treeSkeleton,rand,unit,add,minus,scaled,dot,cross,length,mid,polar,clamp,smooth,FORM,H,SUN};
   }
   world.MeadowTrees={build};
 })(typeof window==='undefined'?globalThis:window);

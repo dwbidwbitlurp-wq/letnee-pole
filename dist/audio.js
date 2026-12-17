@@ -479,6 +479,33 @@
     v=Math.imul(v^(v>>>15),0x846ca68b);
     return (v^(v>>>16))||43;
   }
+  // Separate low flow and little aerated pockets over stones. The short,
+  // falling formants come from bubbles, not clicks or a pitched oscillator.
+  function* brook(rand, riffle) {
+    const n=SR*(riffle?8.43:10.91)|0;
+    const a=yield* shaped(n,rand,riffle
+      ? [[420,1.3,.22],[960,1.12,.67],[1720,1.2,.39],[3160,1.13,.14],[5300,1.1,.033]]
+      : [[162,1.1,.48],[312,1.06,1.19],[681,1.2,.73],[1100,1.38,.22],[2320,1.3,.063]]);
+    yield* vary(a,rand,riffle?.43:.83,riffle?.255:.137);
+    const count=Math.floor((riffle?92:39)*n/SR);
+    for(let i=0;i<count;i++){
+      const at=Math.floor(rand()*(n-.19*SR));
+      const len=Math.floor((.026+.089*rand()**1.4)*SR);
+      const hz=riffle ? 530+2240*rand()**1.85 : 156+740*rand()**1.42;
+      const amp=(riffle?.31:.21)*(.22+.78*rand()**3)*(.64+.36*rand());
+      const fall=hz*(.62+rand()*1.8);
+      for(let j=0;j<len;j++){
+        const s=j/SR,u=j/len,env=Math.min(1,j/(.006*SR))*(1-u)**(2.4+hz*.00018);
+        const phase=TAU*(hz*s-.5*fall*s*s);
+        a[at+j]+=amp*env*(Math.sin(phase)+.21*Math.sin(phase*1.72+.77));
+      }
+      if(i%18===17)yield;
+    }
+    yield* rolloff(a,riffle?5550:2360);
+    yield* rolloff(a,riffle?252:102,true);
+    return yield* buffer(a,riffle?.61:.79);
+  }
+
   function* generate(seed,type,i) {
     const rand=rng(derive(seed,type,i));
     switch(type) {
@@ -497,6 +524,8 @@
       case 'flutter': return yield* flyby(rand,true);
       case 'bee': return yield* flyby(rand,false);
       case 'bird': return yield* woodland(rand);
+      case 'brookFlow': return yield* brook(rand,false);
+      case 'brookStones': return yield* brook(rand,true);
     }
   }
 
@@ -522,7 +551,7 @@
     let rightX = 1, rightZ = 0, cosPitch = 1, sinPitch = 0, positionY = 1.62, measuredSpeed = 0;
     const cell=28;
     let trees,cells,links,treeCount=0,cursor=0,crownRadius=0, lastZoneX=NaN, lastZoneZ=NaN;
-    const voices = new Set(), beds = [], samples = Object.create(null);
+    const voices = new Set(), beds = [], brookBeds=[], samples = Object.create(null);
     const look = ctx.THREE && ctx.THREE.Vector3 ? new ctx.THREE.Vector3() : null;
     const visible = () => hasStarted && !disposed && !paused && !muted && volume>0 && !documentHidden;
     function gain(volume, destination) {
@@ -875,7 +904,7 @@
     // then one of each event before baking extra variations in idle time.
     const balances={air:.956,blades:.979,crown:.93,haze:.988};
     const variants={grassStep:6,air:1,blades:1,haze:1,brush:4,crown:1,litter:6,
-      leaf:4,chirp:4,scrape:4,tremolo:3,dragonfly:1,bee:2,bird:4,flutter:2};
+      leaf:4,chirp:4,scrape:4,tremolo:3,dragonfly:1,bee:2,bird:4,flutter:2,brookFlow:1,brookStones:1};
     const raw=Object.create(null), tasks=[];
     const clock=typeof performance!=='undefined' ? ()=>performance.now() : ()=>Date.now();
     const idle=world.requestIdleCallback && world.cancelIdleCallback;
@@ -883,7 +912,8 @@
     function plan() {
       tasks.length=0;
       for(let i=0;i<6;i++) for(const type of Object.keys(variants)) {
-        if(i<variants[type] && !(type==='flutter' && ctx.dragonfly)) tasks.push({type,i,key:type+i});
+        if(i<variants[type] && !(type==='flutter' && ctx.dragonfly) &&
+          (!type.startsWith('brook')||typeof ctx.terrain?.streamNear==='function')) tasks.push({type,i,key:type+i});
       }
     }
     function cancelWork() {
@@ -1154,6 +1184,51 @@
       const pan=.96*focus*(leafX*rightX+leafZ*rightZ);
       for(const b of beds) if(b.type==='crown') panBed(b,pan+b.side*b.balance*(1-.61*leafFocus),now);
       for(const v of voices) if(!v.local && now<v.start+v.length+.2) locate(v,now,false);
+      for(const b of brookBeds) if(b)panBrook(b,now);
+    }
+    function panBrook(b,now) {
+      if(!b.p||!b.at)return;
+      const dx=b.at.x-positionX,dz=b.at.z-positionZ;
+      move(b.p.pan,.85*clamp((dx*rightX+dz*rightZ)/(1.65+Math.hypot(dx,dz)),-1,1),now,false,.13);
+    }
+    function updateBrook(now) {
+      const flow=ctx.terrain?.streamNear?.(positionX,positionZ);
+      if(!flow||flow.distance>30){
+        for(const b of brookBeds) if(b?.last>0){
+          b.last=0;move(b.level.gain,0,now,false,.22);
+        }
+        return;
+      }
+      const make=(key,i)=>{
+        const buffer=sample(key);
+        if(!buffer) return null;
+        const level=ac.createGain();level.gain.value=0;
+        const p=position(level,0);
+        const filter=ac.createBiquadFilter?.();
+        const source=ac.createBufferSource();
+        if(filter){
+          filter.type='lowpass';filter.frequency.value=2160;filter.Q.value=.3;
+          source.connect(filter);filter.connect(level);
+        } else source.connect(level);
+        source.buffer=buffer;source.loop=true;
+        source.start(now,buffer.duration*(i?.46:.18));
+        return {source,filter,p,level,last:0,at:null};
+      };
+      for(let i=0;i<2;i++){
+        const b=brookBeds[i]||(brookBeds[i]=make(i?'brookStones':'brookFlow',i));
+        if(!b)continue;
+        const drift=i?4.7:-2.3;
+        const at=ctx.terrain.streamAt(flow.z+drift)||flow;
+        const dx=at.x-positionX, dz=at.z-positionZ;
+        const d=Math.hypot(dx,dz,.85*(at.y-positionY));
+        const grad=clamp((at.grade-.022)/.24);
+        const reach=(1.-smooth((d-5.0)/24.))/(1.+(d/(i?6.8:8.7))**1.68);
+        const amount=reach*(i?.19+.17*grad:.41-.14*grad)*(.76+.24*at.gate);
+        b.at=at;b.last=amount;
+        move(b.level.gain,amount,now,false,.052);
+        if(b.filter)move(b.filter.frequency,(i?5320:2680)/(1+.073*d),now,false,.14);
+        panBrook(b,now);
+      }
     }
     function updateBeds(now, t, speed) {
       const x = positionX, z = positionZ, gust = gustAt(x,z,t);
@@ -1433,6 +1508,7 @@
         readFacing(camera,now);
         advanceZone(now);
         updateBeds(now, Number.isFinite(t) ? t : now,speed);
+        updateBrook(now);
         fauna(now,Number.isFinite(t) ? t : now,speed);
         nextBed=now+.042;
       } else if(look && camera.getWorldDirection) turnImage(camera,now);
@@ -1625,6 +1701,11 @@
         if(b.p) b.p.disconnect();
         if(b.shade) b.shade.disconnect();
       }
+      for(const b of brookBeds) if(b) {
+        halt(b.source);b.source.disconnect();b.level.disconnect();
+        b.p?.disconnect();b.filter?.disconnect();
+      }
+      brookBeds.length=0;
       beds.length=nearby.length=weights.length=cursor=treeCount=0; cells=links=trees=null;
       for(const tag of Object.keys(samples)) delete samples[tag];
       for(const node of [eventBus,reflection,sceneBus,master]) if(node) node.disconnect();
