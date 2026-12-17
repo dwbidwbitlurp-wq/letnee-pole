@@ -14,7 +14,7 @@
   function rng(n) { return () => {n=(n+0x9e3779b9)|0;let v=Math.imul(n^(n>>>16),0x21f0aaad);v=Math.imul(v^(v>>>15),0x735a2d97);return ((v^(v>>>15))>>>0)/4294967296;}; }
   const Y=[0,1,0],X=[1,0,0];
   const palette={twig:[81,71,44],greenTwig:[90,91,48],oldTwig:[87,54,46],
-    leaf:[63,88,40],lightLeaf:[78,106,46],youngLeaf:[91,119,51],calyx:[94,93,43],
+    leaf:[48,82,32],lightLeaf:[63,98,37],youngLeaf:[79,112,43],calyx:[94,93,43],
     fruit:[[41,32,50],[97,38,61],[142,57,51],[119,116,67]]};
   const linear=Array.from({length:256},(_,i)=>{const s=i/255;return s<=.04045?s/12.92:((s+.055)/1.055)**2.4;});
   // A single small, mipmapped cuticle for the real leaflets. Central and
@@ -484,6 +484,63 @@
     }
     return out;
   }
+  // Contact follows the unanimated root. The same flex applies to wood,
+  // leaves and fruit, with the socket fixed close to the ground.
+  const NO_FLEX={x:0,z:0};
+  const flexWeight=h=>{const t=clamp((h-.12)/.87);return t*t*(3-2*t);};
+  function flex(ctx,row){
+    if(!row.contact)return NO_FLEX;
+    const p=ctx.vegetationContact?.bend?.(row.contact.id);
+    return p&&Number.isFinite(p.x+p.z)?p:NO_FLEX;
+  }
+  const flexGLSL=`
+    #ifdef USE_INSTANCING
+      vec2 rightStem=instanceMatrix[0].xz,forwardStem=instanceMatrix[2].xz;
+      float metres=max(.00001,dot(rightStem,rightStem));
+      vec2 flexLocal=vec2(dot(rightStem,shrubFlex),dot(forwardStem,shrubFlex))/metres;
+      float flexWeight=smoothstep(.12,.99,position.y);
+      transformed.xz+=flexLocal*flexWeight;
+      transformed.y-=.184*length(flexLocal)*flexWeight*flexWeight;
+    #endif
+  `;
+  function moveAttr(g,count,T){
+    g.setAttribute('shrubFlex',new T.InstancedBufferAttribute(new Float32Array(count*2),2).setUsage(T.DynamicDrawUsage));
+  }
+  function writeFlex(ctx,row,mesh,index,publish){
+    const b=flex(ctx,row),scale=ctx.reducedMotion?.54:1.;
+    const attr=mesh.geometry.getAttribute('shrubFlex'),x=Math.fround(b.x*scale),z=Math.fround(b.z*scale);
+    if(attr.getX(index)===x&&attr.getY(index)===z)return;
+    attr.setXY(index,x,z);
+    if(publish){attr.addUpdateRange(index*2,2);attr.needsUpdate=true;}
+  }
+  function shrubContact(list,ctx){
+    const size=5,bins=new Map();
+    for(const a of list){
+      if(!a.contact)continue;
+      const k=Math.floor(a.x/size)+Math.floor(a.z/size)*1024;
+      let s=bins.get(k);if(!s)bins.set(k,s=[]);s.push(a.contact);
+    }
+    function query(x,z,radius,out){
+      const pad=radius+1.5;
+      for(let j=Math.floor((z-pad)/size);j<=Math.floor((z+pad)/size);j++)
+        for(let i=Math.floor((x-pad)/size);i<=Math.floor((x+pad)/size);i++){
+          const cell=bins.get(i+j*1024);if(!cell)continue;
+          for(const a of cell){
+            const r=radius+a.radius;
+            if((x-a.x)**2+(z-a.z)**2<=r*r)out.push(a);
+          }
+        }
+    }
+    let driver=null,drop=null;
+    return {
+      update(){
+        const next=ctx.vegetationContact;
+        if(!next||driver===next||!next.addProvider)return;
+        drop?.();driver=next;drop=next.addProvider('shrub',query);
+      },
+      dispose(){drop?.();drop=null;driver=null;}
+    };
+  }
   function buildEdge(ctx,texture,cover){
     const {THREE:T,scene,camera,terrain}=ctx,low=ctx.quality==='low',list=edgePockets(terrain);
     const group=new T.Group();group.name='Woodland apron / straw spikes and regrowth';scene.add(group);
@@ -491,14 +548,15 @@
     const uClock={value:0};
     mat.onBeforeCompile=shader=>{
       shader.uniforms.uBladeClock=uClock;
-      shader.vertexShader='uniform float uBladeClock;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+      shader.vertexShader='attribute vec2 shrubFlex;\nuniform float uBladeClock;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
         #ifdef USE_INSTANCING
           vec2 clump = instanceMatrix[3].xz;
           float s = sin(uBladeClock*1.7 + dot(clump,vec2(.38,.17)) + 1.65*position.x)
                     + .3*sin(uBladeClock*2.7 + clump.y*.31);
           float h = max(0.,position.y);
           transformed.xz += vec2(.021,.008) * h*h * s;
-        #endif`);
+        #endif
+        ${flexGLSL}`);
       shader.fragmentShader=shader.fragmentShader.replace('#include <lights_fragment_end>',`#include <lights_fragment_end>
         float wrap = 1.-abs(normal.z);
         reflectedLight.indirectDiffuse += diffuseColor.rgb * (.043 + .032*wrap);
@@ -516,16 +574,26 @@
     const mesh=Array.from({length:low?4:8},(_,id)=>{
       const j=id%4,coarse=low||id>=4;
       const g=edgeGeometry(T,0x52ab5f70+j*1983467,coarse,j>=2);
+      moveAttr(g,Math.max(1,list.length),T);
       const m=new T.InstancedMesh(g,mat,Math.max(1,list.length));
       m.count=0;m.name=(j>=2?'Leafy edge shrub':'Seedhead clump')+(coarse?' / coarse':' / detailed');
       m.receiveShadow=true;m.instanceMatrix.setUsage(T.DynamicDrawUsage);group.add(m);return m;
     });
-    const stamp=new T.Object3D();let lastX=Infinity,lastZ=Infinity,lastZoom=0;
+    for(const o of list)if(o.variant>=2)o.contact={
+      id:'edge:'+o.x.toFixed(5)+':'+o.z.toFixed(5),x:o.x,z:o.z,
+      yMin:o.y+.12*o.s,yMax:o.y+.99*o.s,radius:.72*o.s,
+      stiffness:.68,maxBend:.38
+    };
+    const stamp=new T.Object3D(),live=[];let lastX=Infinity,lastZ=Infinity,lastZoom=0;
     function update(t){
       t=Number.isFinite(t)?t:0;uClock.value=ctx.reducedMotion?0:t;
       const {x,z}=camera.position,fov=camera.fov||58;
       if(cover)mat.color.setScalar(1.02-.18*cover(x,z,t));
-      if((x-lastX)**2+(z-lastZ)**2<.09&&Math.abs(fov-lastZoom)<1)return;
+      if((x-lastX)**2+(z-lastZ)**2<.09&&Math.abs(fov-lastZoom)<1){
+        for(const row of live)writeFlex(ctx,row,row.mesh,row.instance,true);
+        return;
+      }
+      live.length=0;
       lastX=x;lastZ=z;lastZoom=fov;
       const zoom=Math.min(1.35,Math.max(1,58/fov)),far=(low?26:37)*zoom,fade=(low?16:24)*zoom,rr=far*far;
       for(const m of mesh)m.count=0;
@@ -538,16 +606,20 @@
         // is not worth submitting. Identical growth keeps the switch quiet.
         const detailLimit=(row.variant<2?(row.detail?7.20:6.60):(row.detail?9.8:8.6))*zoom;
         row.detail=!low&&dd<detailLimit*detailLimit;
-        const m=mesh[row.variant+(low||row.detail?0:4)];m.setMatrixAt(m.count++,stamp.matrix);
+        const m=mesh[row.variant+(low||row.detail?0:4)],slot=m.count++;
+        m.setMatrixAt(slot,stamp.matrix);writeFlex(ctx,row,m,slot,false);
+        if(row.contact){row.mesh=m;row.instance=slot;live.push(row);}
       }
       for(const m of mesh){
         m.visible=m.count>0;if(!m.visible)continue;
         m.instanceMatrix.clearUpdateRanges();m.instanceMatrix.addUpdateRange(0,16*m.count);
-        m.instanceMatrix.needsUpdate=true;m.computeBoundingSphere();
+        const motion=m.geometry.getAttribute('shrubFlex');
+        motion.clearUpdateRanges();motion.addUpdateRange(0,2*m.count);motion.needsUpdate=true;
+        m.instanceMatrix.needsUpdate=true;m.computeBoundingSphere();m.boundingSphere.radius+=.42;
       }
     }
     update(0);
-    return {group,update,dispose(){scene.remove(group);mesh.forEach(m=>{m.geometry.dispose();m.dispose();});mat.dispose();}};
+    return {group,list,update,dispose(){scene.remove(group);mesh.forEach(m=>{m.geometry.dispose();m.dispose();});mat.dispose();}};
   }
   function stands(terrain) {
     const R=rng(0x1290b3cc),out=[];
@@ -603,28 +675,31 @@
       // Gloss belongs to the convex fruitlets, not their paper-like sepals.
       // Both regions use neutral albedo texels in the same tiny atlas.
       shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
-        // Fine, pale hairs mute the blue-green reverse of a turned leaflet.
+        // The underside carries fine hairs, but their lifted albedo is a
+        // muted olive green rather than an even pale-grey wash in shade.
         float leaflet=step(.024,vMapUv.y)*(1.-step(.977,vMapUv.y))
           *step(.028,vMapUv.x)*(1.-step(.973,vMapUv.x));
         if(!gl_FrontFacing && leaflet>.5)
-          diffuseColor.rgb=diffuseColor.rgb*vec3(.85,1.055,1.22)+vec3(.012,.017,.013);`)
+          diffuseColor.rgb=diffuseColor.rgb*vec3(.92,1.055,1.12)+vec3(.003,.006,.0037);`)
         .replace('#include <specularmap_fragment>',`#include <specularmap_fragment>
         float closeSheen = 1.-smoothstep(6.25,36.,dot(vViewPosition,vViewPosition));
         float fruitCuticle=step(.975,vMapUv.x)*(1.-step(.025,vMapUv.y));
-        specularStrength *= .12 + closeSheen*(.14 + 1.24*fruitCuticle);`)
+        specularStrength *= (.12 + closeSheen*(.14 + 1.24*fruitCuticle))
+          *(1.-.15*leaflet);`)
         .replace('#include <lights_fragment_end>',`#include <lights_fragment_end>
           // Skylight stays visible around a dark ripe fruitlet without
           // bleaching its base colour or turning every lobe into a highlight.
           float skyGlaze=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),2.5);
           reflectedLight.indirectSpecular+=fruitCuticle*closeSheen*skyGlaze
             *vec3(.008,.010,.016)*(.54+.46*clamp(normal.y,0.,1.));
-          reflectedLight.indirectDiffuse+=leaflet*diffuseColor.rgb*(gl_FrontFacing?.030:.10);`);
-      shader.vertexShader='attribute float berryHarvestMask;\nuniform float uThicketTime;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+          reflectedLight.indirectDiffuse+=leaflet*diffuseColor.rgb*(gl_FrontFacing?.027:.076);`);
+      shader.vertexShader='attribute vec2 shrubFlex;\nattribute float berryHarvestMask;\nuniform float uThicketTime;\n'+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
         #ifdef USE_INSTANCING
           vec2 shootRoot = instanceMatrix[3].xz;
           float sway = sin(uThicketTime*1.68 + dot(shootRoot,vec2(.27,.13)))
                      + .33*sin(uThicketTime*2.27+position.x*2.2+shootRoot.y*.33);
           transformed.xz += vec2(.010,.004)*position.y*position.y*sway;
+          ${flexGLSL}
           // All triangle vertices on the picked fruit collapse to one point.
           // Its cane, pedicel, reflexed sepals, and neighbours remain untouched.
           if(uv.y < -.5 && berryHarvestMask>.5){
@@ -638,17 +713,20 @@
     const count=Math.max(1,list.length),variants=low?[0,1,2]:[0,1,2,3,4,5];
     const mesh=variants.map(i=>{const k=i%3,coarse=low||i>=3;
       const prototype=shoot(T,0xa2955bac+k*104729,coarse);
+      moveAttr(prototype,count,T);
       prototype.setAttribute('berryHarvestMask',new T.InstancedBufferAttribute(new Float32Array(count),1).setUsage(T.DynamicDrawUsage));
       const m=new T.InstancedMesh(prototype,mat,count);
       m.count=0;m.name=(coarse?'Bramble stand ':'Bramble detail ')+k;m.receiveShadow=true;m.instanceMatrix.setUsage(T.DynamicDrawUsage);group.add(m);return m;
     });
-    const transform=new T.Object3D();let lastX=Infinity,lastZ=Infinity,lastFov=0,revision=0;
+    const transform=new T.Object3D(),live=[];let lastX=Infinity,lastZ=Infinity,lastFov=0,revision=0;
     // The positions, rotations and fruit order are deterministic in both quality
     // presets. Keep the harvest on the walk context, not on transient mesh slots.
     const harvest=ctx.berryHarvest||(ctx.berryHarvest=new Set()),reachPick=2.2;
     const ripe=mesh.slice(0,3).map(m=>m.geometry.userData.ripe);
     for(const o of list){
       o.rootId='bb:'+o.x.toFixed(4)+':'+o.z.toFixed(4)+':';o.mask=0;
+      o.contact={id:o.rootId,x:o.x,z:o.z,yMin:o.y+.13*o.s,yMax:o.y+1.32*o.s,
+        radius:.74*o.s,stiffness:.45,maxBend:.48};
       if(harvest.size)for(const p of ripe[o.kind])if(harvest.has(o.rootId+p.slot))o.mask|=1<<p.slot;
     }
     function aim(origin,dir,take){
@@ -661,10 +739,19 @@
           const row=bins.get(i+1024*j);if(!row)continue;
           for(const o of row){
             if((o.x-origin.x)**2+(o.z-origin.z)**2>guard*guard)continue;
-            const a=cos(o.angle),b=sin(o.angle);
+            const a=cos(o.angle),b=sin(o.angle),f=flex(ctx,o),k=ctx.reducedMotion?.54:1.;
+            const xx=f.x*k,zz=f.z*k,lean=Math.hypot(xx,zz);
             for(const p of ripe[o.kind]){
               if(o.mask&(1<<p.slot))continue;
-              const x=o.x+o.s*(a*p.x+b*p.z),y=o.y+o.s*p.y,z=o.z+o.s*(a*p.z-b*p.x);
+              const w=flexWeight(p.y);
+              // A ripe cluster stays collectible in its displaced position.
+              // Mirror the shader stroke (and the underlying breeze while
+              // bending); standing plants retain the original aim behaviour.
+              const breeze=lean>.001?p.y*p.y*(sin(uTime.value*1.68+.27*o.x+.13*o.z)
+                +.33*sin(uTime.value*2.27+p.x*2.2+o.z*.33)):0;
+              const sx=p.x+.010*breeze,sz=p.z+.004*breeze;
+              const x=o.x+o.s*(a*sx+b*sz)+xx*w,y=o.y+o.s*p.y-.184*lean*w*w,
+                    z=o.z+o.s*(a*sz-b*sx)+zz*w;
               const dx=x-origin.x,dy=y-origin.y,dz=z-origin.z,ds=dx*dx+dy*dy+dz*dz;
               if(ds>reach2)continue;
               const along=dx*ux+dy*uy+dz*uz;if(along<=.035)continue;
@@ -696,13 +783,17 @@
       const i=Math.floor(u),j=Math.floor(v),px=(a,b)=>field.data[4*((a%w+w)%w+w*((b%h+h)%h))]/255;
       return mix(mix(px(i,j),px(i+1,j),u-i),mix(px(i,j+1),px(i+1,j+1),u-i),v-j);
     }:null;
-    const edge=buildEdge(ctx,edgeTexture,cover);
+    const edge=buildEdge(ctx,edgeTexture,cover),contacts=shrubContact(list.concat(edge.list),ctx);
     function update(dt,t){
-      edge.update(t);
+      contacts.update();edge.update(t);
       uTime.value=ctx.reducedMotion?0:(Number.isFinite(t)?t:0);
       const {x,z}=camera.position,fov=camera.fov||58;
       if(cover)mat.color.setScalar(1.02-.18*cover(x,z,Number.isFinite(t)?t:0));
-      if((x-lastX)**2+(z-lastZ)**2<.09&&Math.abs(fov-lastFov)<1)return;
+      if((x-lastX)**2+(z-lastZ)**2<.09&&Math.abs(fov-lastFov)<1){
+        for(const o of live)writeFlex(ctx,o,o.visibleMesh,o.instance,true);
+        return;
+      }
+      live.length=0;
       lastX=x;lastZ=z;lastFov=fov;revision++;
       const zoom=Math.min(1.38,Math.max(1,58/fov)),reach=(low?26:35)*zoom,near=reach*(low?.67:.73),rr=reach*reach;
       for(const m of mesh)m.count=0;
@@ -720,19 +811,22 @@
           const m=mesh[o.kind+(low||o.detail?0:3)],index=m.count++;
           m.setMatrixAt(index,transform.matrix);
           m.geometry.getAttribute('berryHarvestMask').setX(index,o.mask);
-          o.visibleMesh=m;o.instance=index;o.revision=revision;
+          writeFlex(ctx,o,m,index,false);
+          o.visibleMesh=m;o.instance=index;o.revision=revision;live.push(o);
         }
       }
       for(const m of mesh){m.visible=m.count>0;if(m.visible){
         const mask=m.geometry.getAttribute('berryHarvestMask');
         mask.clearUpdateRanges();mask.addUpdateRange(0,m.count);mask.needsUpdate=true;
-        m.instanceMatrix.needsUpdate=true;m.computeBoundingSphere();
+        const motion=m.geometry.getAttribute('shrubFlex');
+        motion.clearUpdateRanges();motion.addUpdateRange(0,2*m.count);motion.needsUpdate=true;
+        m.instanceMatrix.needsUpdate=true;m.computeBoundingSphere();m.boundingSphere.radius+=.52;
       }}
     }
     update(0,0);
     return {group,edge:edge.group,update,targetBerry:(origin,dir)=>aim(origin,dir,false),
       pickBerry:(origin,dir)=>aim(origin,dir,true),get pickedCount(){return harvest.size;},
-      dispose(){edge.dispose();scene.remove(group);mesh.forEach(m=>{m.geometry.dispose();m.dispose();});texture.dispose();edgeTexture.dispose();mat.dispose();}};
+      dispose(){contacts.dispose();edge.dispose();scene.remove(group);mesh.forEach(m=>{m.geometry.dispose();m.dispose();});texture.dispose();edgeTexture.dispose();mat.dispose();}};
   }
   world.MeadowBrambles={build};
 })(window);

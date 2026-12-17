@@ -343,6 +343,37 @@
     return yield* buffer(a);
   }
 
+  // A single passing stroke. A broadleaf shrub swishes then flicks back;
+  // a woody arm has a shorter, lower rasp under its moving leaves.
+  function* vegetationStroke(rand, woody) {
+    const n=Math.floor(SR*(woody?.45+.27*rand():.34+.31*rand()));
+    const a=yield* shaped(n,rand,woody?
+      [[205,2.1,.37],[442,1.9,.45],[905,2.3,.28],[2540,1.4,.15],[4390,1.6,.096]]:
+      [[830,1.2,.09],[1515,1.2,.26],[2620,1.33,.40],[4050,1.64,.27],[6070,1.45,.17]]);
+    yield* rolloff(a,woody?118:608,true);
+    yield* vary(a,rand,woody?.022:.014,.53);
+    yield* scatter(a,rand,woody?35:87,.47,.033);
+    const bend=.42+.17*rand(),body=162+92*rand(), grain=body*(1.68+.46*rand());
+    const timed=(.058+.23*rand())*n, trail=(.13+.16*rand())*n;
+    yield* blocks(n,(lo,hi)=>{
+      for(let i=lo;i<hi;++i){
+        const u=i/n, t=i/SR;
+        const engage=smooth(u/.15)*(1.-smooth((u-bend)/.52));
+        const flick=smooth((u-.51)/.22)*(1.-smooth((u-.74)/.26));
+        const stipple=.86+.14*Math.sin(TAU*(u*(9+6*u)));
+        let flex=0.;
+        if(woody){
+          const q=clamp((i-timed)/trail);
+          const roll=smooth(q/.25)*(1-q)**2*(.68+.32*Math.sin(TAU*23*t)**2);
+          const f=TAU*t*(1.-.41*q)*body;
+          flex=roll*(.104*Math.sin(f+.41*Math.sin(1.59*f))+.069*Math.sin(TAU*t*grain*(1.-.29*q)));
+        }
+        a[i]=a[i]*(.90*engage*stipple+.32*flick)+flex;
+      }
+    });
+    return yield* buffer(a);
+  }
+
   // On a dragonfly the fore- and hind-wings move slightly out of phase;
   // the two light passes of air per wingbeat are mostly broadband. The
   // pollinator has more of a tonal buzz, with pitch that bends in flight.
@@ -520,6 +551,8 @@
       case 'scrape': return yield* stridulation(rand,2);
       case 'brush': return yield* rustle(rand,false);
       case 'leaf': return yield* rustle(rand,true);
+      case 'shrubStroke': return yield* vegetationStroke(rand,false);
+      case 'branchStroke': return yield* vegetationStroke(rand,true);
       case 'dragonfly': return yield* flyby(rand,true,true);
       case 'flutter': return yield* flyby(rand,true);
       case 'bee': return yield* flyby(rand,false);
@@ -538,7 +571,8 @@
     }
     const insects=stream('insects'), wings=stream('wings'), birds=stream('birds');
     const rustles=stream('rustles'), gait=stream('gait'), drift=stream('drift');
-    const chorus=stream('chorus');
+    const chorus=stream('chorus'),vegetationNoise=stream('vegetation');
+    let lastVegetation=-Infinity;
     let nextSwarm=0, swell=1;
     let ac, master, sceneBus, volume = 1, muted = false, paused = false, disposed = false;
     let suspendTimer = 0, lastClock, awake = false, hasStarted = false, documentHidden = false;
@@ -904,7 +938,7 @@
     // then one of each event before baking extra variations in idle time.
     const balances={air:.956,blades:.979,crown:.93,haze:.988};
     const variants={grassStep:6,air:1,blades:1,haze:1,brush:4,crown:1,litter:6,
-      leaf:4,chirp:4,scrape:4,tremolo:3,dragonfly:1,bee:2,bird:4,flutter:2,brookFlow:1,brookStones:1};
+      leaf:4,shrubStroke:3,branchStroke:3,chirp:4,scrape:4,tremolo:3,dragonfly:1,bee:2,bird:4,flutter:2,brookFlow:1,brookStones:1};
     const raw=Object.create(null), tasks=[];
     const clock=typeof performance!=='undefined' ? ()=>performance.now() : ()=>Date.now();
     const idle=world.requestIdleCallback && world.cancelIdleCallback;
@@ -1577,11 +1611,34 @@
       }
     }
 
+    function vegetationRustle(strength,kind,_t,anchor){
+      // Physics applies this once per actual brush/bend, not per animation
+      // frame. A short global refractory window avoids overlapping thickets
+      // sounding like a loop when three canes touch one shoulder together.
+      if(!ac||ac.state!=='running'||!awake||!visible()||!Number.isFinite(strength))return false;
+      const force=clamp(strength),now=ac.currentTime;
+      if(force<.09 || now-lastVegetation<(kind==='tree'?.18:.145) || voices.size>=11)return false;
+      const woody=kind==='tree'||kind==='branch';
+      const roll=vegetationNoise(),type=woody?'branchStroke':'shrubStroke';
+      const sound=sample(type,Math.floor(roll*3))||sample(woody?'leaf':'brush',Math.floor(roll*4));
+      if(!sound)return false;
+      let x=anchor?.x,z=anchor?.z;
+      if(!Number.isFinite(x+z)){x=positionX+.42*rightZ;z=positionZ-.42*rightX;}
+      const ground=ctx.terrain?.height?.(x,z);
+      const base=Number.isFinite(ground)?ground:positionY-1.62;
+      const bottom=Number.isFinite(anchor?.yMin)?anchor.yMin:base+.20;
+      const top=Number.isFinite(anchor?.yMax)?Math.max(bottom,anchor.yMax):base+1.91;
+      const y=clamp(positionY-(woody?.12:.41),bottom,top);
+      const vol=(woody?.067:.056)*force**.72*vegetationNoise.range(.91,1.11);
+      const rate=(woody?.89:.96)+.198*force+vegetationNoise.range(-.061,.061);
+      play(sound,rate,vol,{x,z,height:y-base-1.62,reach:woody?2.45:1.75,delay:.007});
+      lastVegetation=now;return true;
+    }
     function stopTransientSounds() {
       for(const v of voices) { halt(v.src); stopVoice(v); }
       stopDragon();
       caller=quietPatch=null;clearTrail();
-      lastStep=-100; lastPhase=NaN; stepPhase=0; nextStep=.48;
+      lastStep=-100; lastPhase=NaN; stepPhase=0; nextStep=.48;lastVegetation=-Infinity;
     }
     // A tab or a decoded panorama can become visible in the gap between
     // requesting a suspension and the audio thread completing it. Reconcile
@@ -1726,7 +1783,7 @@
       disposed=true; teardown();
     }
     if(world.AudioContext || world.webkitAudioContext) { plan(); enqueue(); }
-    return {start,setMuted,setVolume,setPaused,update,dispose};
+    return {start,setMuted,setVolume,setPaused,update,vegetationRustle,dispose};
   }
   world.MeadowAudio={build};
 })(window);

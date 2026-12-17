@@ -28,6 +28,8 @@
   const Y=[0,1,0], Z=[0,0,1], X=[1,0,0];
   const SUN=unit([-.44,.69,-.57]);
   const H=15;
+  const LOCAL_X=410, LOCAL_NORTH=-565, LOCAL_SOUTH=359;
+  const HIGH_CROWN_RANGE=203;
   // Radius, height of scaffold fork, apical control, droop, architecture,
   // trunk width, proportion of light tips, colour balance. Each seed has
   // a slightly different growth habit, not just a resized copy.
@@ -602,7 +604,7 @@
         cos:cos(angle),sin:sin(angle),layered,coppice:coppice||tall<.237,edgeForm};
       // Keep the seed parents even when the terrain opens a glade at
       // this point. It must not move any unrelated growth on the next hill.
-      const local=x>=-410&&x<=410&&z>=-565&&z<=359;
+      const local=x>=-LOCAL_X&&x<=LOCAL_X&&z>=LOCAL_NORTH&&z<=LOCAL_SOUTH;
       if(local&&t.h>6.58)ancestry.push(t);
       // Consume the same seeds and keep this parent in the succession pass,
       // but never place a colliding trunk or an opaque foot in the creek.
@@ -1136,6 +1138,150 @@
         }
       #endif
     `+COVERAGE_END;
+  // Sparse world contacts are derived from the exact authored branch axes
+  // and tuft sockets used by the crown mesh. Stands of distant trees never
+  // acquire colliders or per-instance animation state.
+  const BRUSH_SLOTS=4;
+  function branchContactIndex(trees,terrain,model,register,track=true){
+    const scale=8,bins=new Map(),cache=new WeakMap(),recent=new Map();
+    let crownReach=0;
+    for(const tree of trees){
+      const key=floor(tree.x/scale)+1024*floor(tree.z/scale);
+      if(!bins.has(key))bins.set(key,[]);
+      bins.get(key).push(tree);crownReach=max(crownReach,tree.r*1.12+1.35);
+    }
+    function anchors(tree){
+      if(cache.has(tree))return cache.get(tree);
+      const shape=model(tree), cells=new Map();
+      const A=tree.cos*tree.width,B=tree.sin*tree.width;
+      const world=p=>[tree.x+A*p[0]+B*p[2],tree.y+tree.tall*p[1],tree.z-B*p[0]+A*p[2]];
+      const id=`tree:${tree.x.toFixed(4)}:${tree.z.toFixed(4)}:`;
+      function put(key,p,pivot,radius,thick,width){
+        const x=p[0],y=p[1],z=p[2],base=terrain.height(x,z);
+        if(y<base+.28||y>base+2.28||length(minus(p,pivot))<.095)return;
+        const cell=`${floor(x/.36)}:${floor(y/.33)}:${floor(z/.36)}`;
+        const solidRadius=thick?min(.24,width):0;
+        const weight=solidRadius>0?2+width:radius-width*.68;
+        if(cells.get(cell)?.weight>=weight)return;
+        // Separate physical wood from its leafy halo: the thin twig moves
+        // with walking, but a substantial reachable limb stops the body.
+        const extent=thick?max(.075,solidRadius):max(.105,radius*.66);
+        cells.set(cell,{id:id+key,x,y,z,yMin:y-extent,yMax:y+extent,radius,
+          solidRadius,stiffness:thick?.86:min(.64,.22+width*2.85),
+          maxBend:thick?.075:max(.21,.46-width*2.2),kind:'tree',
+          pivot,p,tree,weight,shadeRadius:thick?.50:clamp(radius*1.75+.17)*.87+.28});
+      }
+      for(let j=0;j<shape.wood.length;j++){
+        const b=shape.wood[j],points=b.pts;
+        if(!b.order||b.order>3)continue; // Existing trunk cylinders stay unchanged.
+        const pivot=world(points[0]);
+        for(let seg=1;seg<points.length;seg++){
+          const a=world(points[seg-1]),c=world(points[seg]), span=length(minus(c,a));
+          const N=max(1,Math.ceil(span/.32));
+          for(let k=0;k<N;k++){
+            const f=(k+.5)/N,width=tree.width*lerp(b.widths[seg-1],b.widths[seg],f);
+            const thick=width>.074&&b.order<=2;
+            put(`stem:${j}:${seg}:${k}`,mid(a,c,f),pivot,thick?max(.17,width+.065):.235,thick,width);
+          }
+        }
+      }
+      for(let j=0;j<shape.tufts.length;j++){
+        const tuft=shape.tufts[j];
+        // Use the blade's real chord, not a random dot inside the canopy.
+        // Ignore pruned and recessed twigs. A local crown can overlap the
+        // walkable ground even when its trunk stands down a steep bank.
+        for(let k=tuft.first;k<tuft.first+tuft.count;k++){
+          const s=shape.sprays[k];if(s.pruned||k>tuft.first+1)continue;
+          const pivot=world(tuft.base);
+          const sample=add(s.p,s.dir,.56*s.l);
+          if(tree.tall<.651&&s.atlas<8)sample[1]=s.p[1]+1.04*(sample[1]-s.p[1])-.102*.56*.56;
+          const p=world(sample), radius=max(.185,min(.39,s.width*tree.width*.48));
+          put(`leaf:${j}:${k}`,p,pivot,radius,false,.011);
+        }
+      }
+      // Cached only after first walk-up; exact stable identifiers survive a
+      // visual rebuild if the same seeded tree/contact is reached again.
+      const result=[...cells.values()];cache.set(tree,result);return result;
+    }
+    function query(x,z,radius,out){
+      const reach=crownReach+radius;
+      const vx=floor((x-reach)/scale),vf=floor((x+reach)/scale);
+      const vz=floor((z-reach)/scale),vb=floor((z+reach)/scale);
+      for(let j=vz;j<=vb;j++)for(let i=vx;i<=vf;i++){
+        const row=bins.get(i+1024*j);if(!row)continue;
+        for(const t of row){
+          if((t.x-x)**2+(t.z-z)**2>(t.r*1.12+1.35+radius)**2)continue;
+          for(const a of anchors(t)){
+            if((x-a.x)**2+(z-a.z)**2>(radius+a.radius)**2)continue;
+            out.push(a);if(track)recent.set(a.id,a);
+          }
+        }
+      }
+    }
+    const unregister=register?.(query);
+    return {query,recent,dispose(){if(typeof unregister==='function')unregister();recent.clear();}};
+  }
+  function forestBrush(T,ctx,data,atlas){
+    const contact=ctx.vegetationContact;
+    const vec=()=>Array.from({length:BRUSH_SLOTS},()=>new T.Vector4());
+    const uBrushCount={value:0},uBrushPivot={value:vec()},uBrushHit={value:vec()},uBrushPush={value:vec()};
+    const uniforms={uBrushCount,uBrushPivot,uBrushHit,uBrushPush};
+    if(!contact?.addProvider||!contact?.bend)return {uniforms,update(){},dispose(){}};
+    const models=new Map();
+    const index=branchContactIndex(data.active,ctx.terrain,t=>{
+      const id=t.edgeForm&&atlas.visibility?.length>=20?16+t.edgeForm:
+        t.layered&&atlas.visibility?.[16]?16:t.type+(t.coppice?8:0);
+      if(!models.has(id))models.set(id,treeSkeleton(id<8?id:id+8));
+      return models.get(id);
+    },query=>contact.addProvider('tree',query),!contact.activeBends);
+    let lastShade=-1,previous=[];
+    const found=[],chosen=[];
+    return {uniforms,update(now){
+      found.length=chosen.length=0;
+      const eye=ctx.camera.position;
+      const collect=(a,b)=>{
+        if(!a?.tree)return;
+        const range=(a.x-eye.x)**2+(a.z-eye.z)**2;
+        if(range>36)return;
+        const power=b?Math.hypot(b.x,b.z):0;
+        if(!Number.isFinite(power)||power<.003)return;
+        found.push({a,b,power,priority:power/(1+.43*range)});
+      };
+      if(contact.activeBends){
+        for(const {anchor,bend} of contact.activeBends('tree'))collect(anchor,bend);
+      }else for(const [id,a] of index.recent){
+        // The driver can cache provider results across several footstep
+        // substeps. Keep still candidates in the fallback until left.
+        if((a.x-eye.x)**2+(a.z-eye.z)**2>144){index.recent.delete(id);continue;}
+        collect(a,contact.bend(id));
+      }
+      found.sort((a,b)=>b.priority-a.priority);
+      for(const item of found){
+        const p=item.a;
+        // Several neighbouring sampled twig points often describe the same
+        // physical contact. Combine their envelope rather than folding it
+        // multiple times or consuming every slot on one centimetre of stem.
+        if(chosen.some(k=>k.a.tree===p.tree&&(k.a.x-p.x)**2+(k.a.y-p.y)**2+(k.a.z-p.z)**2<.39**2))continue;
+        chosen.push(item);if(chosen.length===BRUSH_SLOTS)break;
+      }
+      const count=uBrushCount.value=chosen.length;
+      for(let i=0;i<count;i++){
+        const {a,b,power}=chosen[i],s=min(1,a.maxBend/max(.001,power));
+        uBrushPivot.value[i].set(...a.pivot,length(minus(a.p,a.pivot)));
+        uBrushHit.value[i].set(a.x,a.y,a.z,a.shadeRadius);
+        uBrushPush.value[i].set(b.x*s,b.z*s,a.tree.x,a.tree.z);
+      }
+      // Repaint both depth passes when the material has visibly moved.
+      // No full shadow invalidation for wind or dormant spring tails.
+      const changed=count!==previous.length||chosen.some(({a},i)=>previous[i]?.id!==a.id||
+        Math.hypot(uBrushPush.value[i].x-previous[i]?.x,uBrushPush.value[i].y-previous[i]?.z)>.016);
+      if(changed&&(now-lastShade>.087||now<lastShade||!count)){
+        if(ctx.renderer.shadowMap?.enabled){ctx.renderer.shadowMap.needsUpdate=true;ctx.detailLightDue=true;}
+        lastShade=now;previous=chosen.map(({a},i)=>({id:a.id,x:uBrushPush.value[i].x,z:uBrushPush.value[i].y}));
+      }
+    },dispose(){index.dispose();}};
+  }
+
   function buildForest(ctx) {
     const {THREE:T,scene,camera,terrain}=ctx;
     const low=ctx.quality==='low'||ctx.mobile;
@@ -1173,6 +1319,7 @@
     const maps={crown:getMap('crown')};
     if(atlas.coppice)maps.coppice=getMap('coppice');
     const haze=world.MeadowSky?.getCloudPattern?.(T)||getMap('empty',0);
+    const brush=forestBrush(T,ctx,data,atlas);
     const cfg=ctx.treeBudget||{};
     // Smooth retains its short near-leaf budget. High keeps the entire
     // layered spray crown from the silhouette handover all the way in.
@@ -1180,13 +1327,13 @@
     const shootRange=max(12,focus+9,min(61,cfg.shoots??(low?19.1:36.8)));
     // The distant silhouette and the full spray share this radius so
     // extending the preferred crown never leaves an empty band between them.
-    const clusterRange=max(shootRange+(low?13:12),min(103,cfg.clusters??(low?40.5:101.5)));
+    const clusterRange=max(shootRange+(low?13:12),min(low?103:206,cfg.clusters??(low?40.5:HIGH_CROWN_RANGE)));
     // Keep the actual layered crown through the visually prominent mid-field.
     // These two materials cross at one root-distance, not socket by socket.
     // Economy keeps its prior start and end distances.
     const crownBegin={value:low?.77:.864};
     const radii=new T.Vector4(focus,shootRange,clusterRange,min(shootRange,cfg.wood??(low?8.6:12.4)));
-    const clock={value:0}, shared={uCloud:{value:haze},uTime:clock,uRadii:{value:radii},uCrownBegin:crownBegin,uSun:{value:sun},uEye:{value:camera.position}};
+    const clock={value:0}, shared={uCloud:{value:haze},uTime:clock,uRadii:{value:radii},uCrownBegin:crownBegin,uSun:{value:sun},uEye:{value:camera.position},...brush.uniforms};
     function uniforms(slot,light=false) {
       const items=light?[T.UniformsLib.fog,T.UniformsLib.lights]:[T.UniformsLib.fog];
       return Object.assign(T.UniformsUtils.merge(items),shared,{uMap:{value:maps[slot]}},slot==='spray'?{uTerminal:{value:maps.terminal}}:{});
@@ -1249,6 +1396,7 @@
       warmup(){near?.warmup();},
       update(dt,t){
         clock.value=t;
+        brush.update(t);
         if(ridges.length){
           camera.updateMatrixWorld();
           skyline.setFromProjectionMatrix(vp.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
@@ -1261,6 +1409,7 @@
       dispose(){
         container.removeFromParent();
         near?.dispose?.();
+        brush.dispose();
         for(const obj of resources)obj.dispose();
         resources.clear();
         if(world.MeadowTreePositions===data.active)world.MeadowTreePositions=[];
@@ -1644,6 +1793,31 @@
     #ifndef TREE_DEPTH
       #include <shadowmap_pars_vertex>
     #endif
+    uniform int uBrushCount;
+    uniform vec4 uBrushPivot[${BRUSH_SLOTS}],uBrushHit[${BRUSH_SLOTS}],uBrushPush[${BRUSH_SLOTS}];
+    vec3 brushDisplacement(vec3 p,vec3 root,float stiffness) {
+      vec2 bend=vec2(0.);
+      float total=0.;
+      for(int i=0;i<${BRUSH_SLOTS};i++){
+        if(i>=uBrushCount)break;
+        vec4 hot=uBrushHit[i], pivot=uBrushPivot[i], push=uBrushPush[i];
+        #ifndef MICRO
+          // Directional depth, fine leaf depth and the visible instanced
+          // crown share this shader. Only the touched tree accepts the slot.
+          if(distance(root.xz,push.zw)>.023)continue;
+        #endif
+        float ring=distance(p,hot.xyz);
+        if(ring>hot.w)continue;
+        vec3 along=(hot.xyz-pivot.xyz)/max(.08,pivot.w);
+        float phase=dot(p-pivot.xyz,along);
+        float stuck=smoothstep(.04,min(.59,.87*pivot.w),phase);
+        float support=(1.-smoothstep(.21*hot.w,hot.w,ring))*stuck*stiffness;
+        bend+=push.xy*support;
+        total+=support;
+      }
+      bend/=max(1.,total);
+      return vec3(bend.x,-.15*length(bend),bend.y);
+    }
     float focusTransition(vec3 p){
       // Centre and jitter are evaluated at the same immutable branch socket
       // in both the geometric leaf and the parent-shoot representation.
@@ -1807,6 +1981,38 @@
         gl_Position=vec4(3.,3.,3.,1.);
         return;
       }
+      #ifdef ROUND_YOUNG
+        // The small, broad edge trees can read as a single low shelf when
+        // their foreshortened sprays line up. Lift the actual 3D shoots into
+        // a deeper crown. Do not edit the planted footprint or nearby form.
+        float young=(1.-smoothstep(.31,.56,tall))*smoothstep(1.11,1.52,sqrt(metric.x)/max(.001,tall));
+        float rounds=young*smoothstep(8.5,17.5,d)
+          *(1.-smoothstep(.70*uRadii.z*span,uCrownBegin*uRadii.z*span,d));
+        if(rounds>0.){
+          float radial=1.-.072*rounds, lift=1.+.205*rounds;
+          float bearing=6.283*fract(dot(root.xz,vec2(.18237,.41371)));
+          vec2 rise=.046*rounds*vec2(cos(bearing),sin(bearing));
+          vec3 point=wp-root;
+          wp=root+vec3(radial*point.x,lift*point.y+dot(rise,point.xz),radial*point.z);
+          n.y/=lift;
+          n.xz=(n.xz-rise*n.y)/radial;
+          n=normalize(n);
+          #ifdef SPRAY
+            vS=normalize(vec3(vS.x*radial,vS.y*lift+dot(rise,vS.xz),vS.z*radial));
+          #endif
+        }
+      #endif
+      if(uBrushCount>0&&d<19.) {
+        float flexible=1.;
+        #ifdef WOOD
+          flexible=(1.-smoothstep(.039,.081,life.y*length(m[0])))*smoothstep(.18,.48,treeY*tall);
+        #endif
+        vec3 localBend=brushDisplacement(wp,root,flexible);
+        if(dot(localBend,localBend)>1.e-9){
+          wp+=localBend;
+          n=normalize(n+vec3(-localBend.x*.30,.10*length(localBend),-localBend.z*.30));
+        }
+      }
       float gust=breeze(wp.xz);
       float w=(gust-.45)*.109+.024*sin(uTime*1.14+wp.z*.77+wp.x*.23);
       #ifdef MICRO
@@ -1961,6 +2167,23 @@
           vec4 stamp=vUV.y>1.5?texture2D(uTerminal,vec2(vUV.x,vUV.y-2.),.29):texture2D(uMap,vUV,.29);
           float broadside=abs(dot(normalize(vN),normalize(cameraPosition-vGround)));
           float oblique=1.-smoothstep(.056,.427,broadside);
+          #ifdef SPRAY_RESOLVE_HI
+            // Resolve the texture's real leaf relief at medium distance,
+            // without changing the coverage mip or the shape of the bough.
+            // These derivatives are evaluated before any divergent discard.
+            bool terminal=vUV.y>1.5;
+            vec2 leafletUV=vUV-vec2(0.,terminal?2.:0.);
+            vec2 leafDx=dFdx(leafletUV),leafDy=dFdy(leafletUV);
+            vec2 frameScale=terminal?vec2(4.,1.):vec2(8.);
+            vec2 du=frameScale*leafDx,dv=frameScale*leafDy;
+            float footprint=sqrt(max(dot(du,du),dot(dv,dv)));
+            vec2 tile=fract(leafletUV*frameScale);
+            vec2 margin=min(tile,1.-tile);
+            float within=smoothstep(.012+footprint*.25,.043+footprint*.25,min(margin.x,margin.y));
+            float bladeResolve=smoothstep(14.,28.,distance(vGround,cameraPosition))
+              *smoothstep(3.2,8.7,1./max(.00001,footprint))
+              *smoothstep(.085,.35,broadside)*within;
+          #endif
         #elif defined(RIM_LOD)
           vec4 stamp=texture2D(uMap,vUV,.19);
         #else
@@ -2203,6 +2426,22 @@
           outColor*=1.-.28*sheltered;
           float recess=(1.-smoothstep(.19,.62,sky))*(1.-smoothstep(.13,.5,direct));
           outColor*=1.-.33*recess*(.31+.69*(1.-smoothstep(.66,.88,vLight.w)));
+          #ifdef SPRAY_RESOLVE_HI
+            if(bladeResolve>.006&&stamp.a>.31){
+              float pixelScale=mix(.72,.465,bladeResolve);
+              vec4 resolved=terminal?texture2DGradEXT(uTerminal,leafletUV,leafDx*pixelScale,leafDy*pixelScale):
+                texture2DGradEXT(uMap,leafletUV,leafDx*pixelScale,leafDy*pixelScale);
+              float inside=smoothstep(.31,.67,stamp.a)*smoothstep(.30,.73,resolved.a);
+              vec3 structure=(resolved.rgb*stamp.a-stamp.rgb*resolved.a)/max(.092,resolved.a*stamp.a);
+              vec2 slope=clamp(2.*structure.rg,vec2(-.26),vec2(.26));
+              vec3 normalDelta=xAxis*slope.x+yAxis*slope.y;
+              float litDifference=dot(normalDelta,uSun)*sign(dot(blade,plane));
+              // Restore contrast in the already-lit tissue rather than
+              // sharpening the silhouette or introducing white wax glints.
+              float relief=2.19*structure.b+litDifference*mix(.58,1.43,direct);
+              outColor*=1.+bladeResolve*inside*clamp(relief,-.42,.47);
+            }
+          #endif
         #else
           // The coarser boughs already contain per-leaf occlusion and glints.
           // Their directional response comes from the same five-ray cache.
@@ -2397,10 +2636,45 @@
     const budget=floor(max(72,min(660,ctx.treeBudget?.leaves??117))), outer=radii.x;
     const shortCost=.524;
     const bins=new Map(),scale=55;
-    for(const t of data.active) {
-      const key=floor(t.x/scale)+floor(t.z/scale)*1024;
+    const modelKey=t=>t.edgeForm&&atlas.visibility?.length>=20?16+t.edgeForm:
+      t.layered&&atlas.visibility?.[16]?16:t.type+(t.coppice?8:0);
+    const scan=radii.z*1.17+.58;
+    const halo=low?0:max(0,radii.z-103)*1.17;
+    let minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity;
+    // Include existing trees beyond the gameplay/collision list only where
+    // the longer eye range can now reach them. The world stays planted once.
+    for(const t of halo?data.all:data.active) {
+      if(halo&&(abs(t.x)>LOCAL_X+halo||t.z<LOCAL_NORTH-halo||t.z>LOCAL_SOUTH+halo))continue;
+      const ix=floor(t.x/scale),iz=floor(t.z/scale),key=ix+iz*1024;
       if(!bins.has(key))bins.set(key,[]);
       bins.get(key).push(t);
+      minX=min(minX,ix);maxX=max(maxX,ix);minZ=min(minZ,iz);maxZ=max(maxZ,iz);
+    }
+    const populations=[];
+    if(halo&&bins.size){
+      // Bound each prototype by the largest bin window any eye can scan.
+      // Prefix sums are built once; this includes off-screen trees, so no
+      // admitted crown can hit a silent GPU-instance limit at a dense stand.
+      const nx=maxX-minX+1,nz=maxZ-minZ+1,row=nx+1,forms=20;
+      const counts=Array.from({length:forms},()=>new Uint32Array(row*(nz+1)));
+      for(const members of bins.values()){
+        const t=members[0],x=floor(t.x/scale)-minX+1,z=floor(t.z/scale)-minZ+1;
+        for(const member of members)counts[modelKey(member)][x+z*row]++;
+      }
+      const extent=Math.ceil(scan/scale);
+      for(let f=0;f<forms;f++){
+        const a=counts[f];
+        for(let z=1;z<=nz;z++)for(let x=1;x<=nx;x++){
+          const i=x+z*row;a[i]+=a[i-1]+a[i-row]-a[i-row-1];
+        }
+        let cap=0;
+        for(let z=0;z<nz;z++)for(let x=0;x<nx;x++){
+          const l=max(0,x-extent),r=min(nx,x+extent+1);
+          const b=max(0,z-extent)*row,t=min(nz,z+extent+1)*row;
+          cap=max(cap,a[t+r]-a[b+r]-a[t+l]+a[b+l]);
+        }
+        populations[f]=cap;
+      }
     }
     for(const slot of ['bunch','bark'])maps[slot]=getMap(slot);
     maps.spray=getMap('leaflets');
@@ -2428,15 +2702,18 @@
       }
       return {paint,depth};
     }
-    const bark=surface('bark',{WOOD:1}),midbark=surface('bark',{WOOD:1,MID:1});
+    const roundYoung=low?{}:{ROUND_YOUNG:1};
+    const bark=surface('bark',{WOOD:1,...roundYoung}),midbark=surface('bark',{WOOD:1,MID:1,...roundYoung});
     const leaves=low?surface('leaf',{MICRO:1}):null,boughs=surface('bunch',low?{BUNCH:1,MID:1,SHORT_RANGE:1}:{BUNCH:1,MID:1,CANOPY_RELIEF:1});
-    const detail=surface('spray',low?{SPRAY:1}:{SPRAY:1,CANOPY_RELIEF:1,ENTIRE_CROWN:1});
+    const detail=surface('spray',low?{SPRAY:1}:{SPRAY:1,CANOPY_RELIEF:1,ENTIRE_CROWN:1,...roundYoung,
+      ...(ctx.renderer.capabilities.isWebGL2?{SPRAY_RESOLVE_HI:1}:{})});
     // The additional independent tip normals use a thirteenth attribute.
     // Keep the full geometric blades on constrained devices, omitting only
     // this extra intermediate band when the adapter cannot bind it.
     const tipDensity=ctx.renderer.capabilities.maxAttributes<13?0:
       clamp(ctx.treeBudget?.tips??(low?0:.47));
-    const tipMaterial=tipDensity?surface('leaf',low?{TIPS:1,CANOPY_RELIEF:1}:{TIPS:1,CANOPY_RELIEF:1,ENTIRE_CROWN:1}):null;
+    const tipMaterial=tipDensity?surface('leaf',low?{TIPS:1,CANOPY_RELIEF:1}:
+      {TIPS:1,CANOPY_RELIEF:1,ENTIRE_CROWN:1,...roundYoung}):null;
     function make(geo,shader,limit,level,lightCaster=true) {
       const mesh=keep(new T.InstancedMesh(geo,shader.paint,limit));
       mesh.name='Лес · '+level;
@@ -2457,17 +2734,19 @@
       const cache=new Uint8Array(shape.sprays.length*5).fill(89);
       cache.set(Uint8Array.from(atob(atlas.visibility[k]),x=>x.charCodeAt(0)).subarray(0,cache.length));
       const cardLight=low?cache:boughExposure(shape,cache);
-      const info={shape,cache,cardLight};
+      const capacity=populations[k]||0;
+      const info={shape,cache,cardLight,capacity};
       info.bough=make(crownGeometry(T,keep,shape,cardLight,true),boughs,280,2);
-      info.trunk=make(woodGeometry(T,keep,shape,true),midbark,280,0);
+      info.trunk=make(woodGeometry(T,keep,shape,true),midbark,max(280,capacity),0);
       models[k]=info;
       return info;
     }
     function branch(set) {
       if(set.twig)return;
-      set.twig=make(crownGeometry(T,keep,set.shape,set.cardLight,false),detail,232,1);
+      const capacity=max(232,set.capacity);
+      set.twig=make(crownGeometry(T,keep,set.shape,set.cardLight,false),detail,capacity,1);
       set.wood=make(woodGeometry(T,keep,set.shape,false),bark,96,0);
-      if(tipMaterial)set.tips=make(sunLeaves(T,keep,set.shape,set.cardLight,set.shape.layered?min(1.,tipDensity*1.72):tipDensity),tipMaterial,232,1);
+      if(tipMaterial)set.tips=make(sunLeaves(T,keep,set.shape,set.cardLight,set.shape.layered?min(1.,tipDensity*1.72):tipDensity),tipMaterial,capacity,1);
     }
     const bladeCache=new Map();
     function macro(set,coppice=false){
@@ -2482,7 +2761,7 @@
       return set[key];
     }
     function modelFor(t) {
-      return get(t.edgeForm&&atlas.visibility?.length>=20?16+t.edgeForm:t.layered&&atlas.visibility?.[16]?16:t.type+(t.coppice?8:0));
+      return get(modelKey(t));
     }
     // Compact the draw lists independently for the eye, the 52m light tile
     // and the small floating leaf tile. A stand behind the camera can still
@@ -2594,9 +2873,8 @@
       const nearby=[];
       for(const obj of batch){obj.count=0;if(obj.fineProxy)obj.fineProxy.count=0;}
       for(const obj of wide)obj.count=0;
-      const bound=radii.z*1.17+.58;
-      const left=floor((eye.x-bound)/scale),right=floor((eye.x+bound)/scale);
-      const front=floor((eye.z-bound)/scale),back=floor((eye.z+bound)/scale);
+      const left=floor((eye.x-scan)/scale),right=floor((eye.x+scan)/scale);
+      const front=floor((eye.z-scan)/scale),back=floor((eye.z+scan)/scale);
       for(let j=front;j<=back;j++)for(let i=left;i<=right;i++) {
         const members=bins.get(i+j*1024);
         if(!members)continue;
@@ -2606,8 +2884,9 @@
           const end=size*radii.z;
           if(d>end+.38)continue;
           const y=t.y+t.h*.51,dy=y-eye.y;
+          const crownPad=!low&&d>8.33&&d<.864*end+.38&&t.tall<.56&&t.width>t.tall*1.11?1.18:0.;
           const rx=t.r*1.18+.28,ry=t.h*.64+.32;
-          const view=sees(t.x,y,t.z,rx,ry,.38+d*.058);
+          const view=sees(t.x,y,t.z,rx,ry+crownPad,.38+d*.058);
           const lightHit=d<span*1.65+rx&&inLight(dx,dy,dz,rx,ry,span+.56);
           const slip=fine&&d<25+rx&&inLight(dx,dy,dz,rx,ry,4.52);
           const close=low&&d<t.r*1.28+outer+1.4;
@@ -2729,7 +3008,7 @@
           obj.instanceMatrix.needsUpdate=true;
           obj.instanceColor.needsUpdate=true;
           obj.computeBoundingSphere();
-          obj.boundingSphere.radius+=.42;
+          obj.boundingSphere.radius+=obj.material.defines.ROUND_YOUNG?1.60:.42;
         }
       }
       for(const obj of wide){
@@ -2757,7 +3036,7 @@
 
   function build(ctx) { return buildForest(ctx); }
   if(typeof module!=='undefined' && module.exports && typeof document==='undefined'){
-    module.exports={EDGE_SPECIES,boughExposure,shootBoxes,nearShootBox,SHOOT_BLOCK,forestLayout,makeSprig,sprayPoint,treeSkeleton,rand,unit,add,minus,scaled,dot,cross,length,mid,polar,clamp,smooth,FORM,H,SUN};
+    module.exports={EDGE_SPECIES,boughExposure,shootBoxes,nearShootBox,SHOOT_BLOCK,forestLayout,makeSprig,sprayPoint,treeSkeleton,branchContactIndex,rand,unit,add,minus,scaled,dot,cross,length,mid,polar,clamp,smooth,FORM,H,SUN};
   }
   world.MeadowTrees={build};
 })(typeof window==='undefined'?globalThis:window);

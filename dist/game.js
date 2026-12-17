@@ -60,7 +60,7 @@
     return false;
   }
 
-  /** Fast, horizontal disc resolution for a walking body against tree trunks.
+  /** Fast horizontal disc lookup for a walking body against tree trunks.
    * Trunk radius deliberately excludes low branches and crowns. */
   class Trunks {
     constructor(trees) {
@@ -70,38 +70,229 @@
         if (!Number.isFinite(x) || !Number.isFinite(z) ||
             x < bounds.west - 4 || x > bounds.east + 4 || z < bounds.north - 4 || z > bounds.south + 4) continue;
         const radius = clamp(Number(tree.trunk) || .17, .035, 2.2) + .21;
+        const disc = {x, z, radius};
         // A cell stores all cylinders that intrude into it, even at its edges.
         for (let cx = Math.floor((x-radius)/4); cx <= Math.floor((x+radius)/4); cx++) {
           for (let cz = Math.floor((z-radius)/4); cz <= Math.floor((z+radius)/4); cz++) {
             const key = cx + cz * 1024;
             if (!this.cells.has(key)) this.cells.set(key, []);
-            this.cells.get(key).push({x, z, radius});
+            this.cells.get(key).push(disc);
           }
         }
       }
     }
-    resolve(rig) {
-      for (let pass = 0; pass < 3; pass++) {
-        const list = this.cells.get(Math.floor(rig.x / 4) + Math.floor(rig.z / 4) * 1024);
-        if (!list) return;
-        let hit = false;
-        for (const tree of list) {
-          const dx = rig.x - tree.x;
-          const dz = rig.z - tree.z;
-          const r2 = dx*dx + dz*dz;
-          if (r2 >= tree.radius*tree.radius) continue;
-          const inv = 1 / Math.sqrt(Math.max(r2, 1e-14));
-          const nx = r2 < 1e-14 ? 1 : dx*inv;
-          const nz = r2 < 1e-14 ? 0 : dz*inv;
-          rig.x = tree.x + nx*(tree.radius+1e-5);
-          rig.z = tree.z + nz*(tree.radius+1e-5);
-          // Keep the tangential component: touching bark should not snag feet.
-          const vn = Math.min(0, nx*rig.vx + nz*rig.vz);
-          rig.vx -= nx * vn;
-          rig.vz -= nz * vn;
-          hit = true;
+    nearby(x, z, r, out) {
+      if (!this.cells.size) return;
+      const a=Math.floor((x-r)/4),b=Math.floor((x+r)/4);
+      const c=Math.floor((z-r)/4),d=Math.floor((z+r)/4);
+      for (let j=c;j<=d;j++) for(let i=a;i<=b;i++) {
+        const list=this.cells.get(i+j*1024);
+        if (list) for (const disc of list) if (!out.includes(disc)) out.push(disc);
+      }
+    }
+  }
+
+  const STILL_BEND=Object.freeze({x:0,z:0});
+  const BODY_RADIUS=.21, CONTACT_REACH=3.25, MAX_CONTACTS=24;
+
+  // First inward crossing of a disc by a segment. A style/view change can
+  // start inside wood; let motion out, but don't snap the walker to the rim.
+  function discEntry(x,z,dx,dz,wood) {
+    const ox=x-wood.x, oz=z-wood.z;
+    const c=ox*ox+oz*oz-wood.radius*wood.radius;
+    const b=ox*dx+oz*dz;
+    if(b>=-1e-14) return Infinity;
+    if(c<=0) return 0;
+    const a=dx*dx+dz*dz;
+    const d=b*b-a*c;
+    return d>0 ? c/(-b+Math.sqrt(d)) : Infinity;
+  }
+
+  // Clip against real wood, then consume the tangential part of the original
+  // step. Sweeping the whole segment works even for thin stems on slow GPUs.
+  function clipWood(rig,x,z,wood) {
+    let dx=rig.x-x, dz=rig.z-z;
+    for(let i=0;i<5 && dx*dx+dz*dz>1e-16;i++) {
+      let first=1, hit=null;
+      for(const disc of wood) {
+        const t=discEntry(x,z,dx,dz,disc);
+        if(t>=first) continue;
+        const a=disc.anchor;
+        if(a) {
+          const ground=rig.terrain.height(x+dx*t,z+dz*t);
+          if(!bodyTouchesHeight(a,ground,rig.eye)) continue;
         }
-        if (!hit) break;
+        first=t;hit=disc;
+      }
+      if(!hit) { x+=dx;z+=dz;break; }
+      const hx=x+dx*first-hit.x, hz=z+dz*first-hit.z;
+      const inv=1/Math.hypot(hx,hz), nx=hx*inv, nz=hz*inv;
+      const safe=Math.max(0,first-.000025/Math.hypot(dx,dz));
+      x+=dx*safe;z+=dz*safe;
+      dx*=1-first;dz*=1-first;
+      const inward=Math.min(0,nx*dx+nz*dz);
+      dx-=nx*inward;dz-=nz*inward;
+      const vn=Math.min(0,nx*rig.vx+nz*rig.vz);
+      rig.vx-=nx*vn;rig.vz-=nz*vn;
+    }
+    rig.x=x;rig.z=z;
+  }
+
+  function bodyTouchesHeight(a,ground,eye) {
+    return !(ground+.16>(a.yMax??Infinity) || ground+eye+.19<(a.yMin??-Infinity));
+  }
+
+  /** Shared low-limb and shrub response. Drawers never drive motion: they
+   * register stable nearby world anchors and read bounded tip displacement. */
+  class VegetationContact {
+    constructor() {
+      this.providers=new Set();
+      this.candidates=[];
+      this.query=[];
+      this.wood=[];
+      this.active=new Map();
+      this.audio=null;
+      this.reset();
+    }
+    addProvider(kind,nearby) {
+      const provider={kind,nearby};
+      this.providers.add(provider);
+      this.queryX=Infinity;
+      return () => {
+        this.providers.delete(provider);
+        for(const [id,s] of this.active) if(s.provider===provider) this.active.delete(id);
+        this.candidates.length=0;
+        this.queryX=Infinity;
+      };
+    }
+    reset() {
+      this.active.clear();
+      this.candidates.length=this.query.length=this.wood.length=0;
+      this.queryX=this.queryZ=Infinity;
+      this.nextRustle=-Infinity;
+    }
+    clear() { this.reset();this.providers.clear(); }
+    bend(id) { return this.active.get(id)||STILL_BEND; }
+    *activeBends(kind) {
+      for(const bend of this.active.values()) {
+        if(!kind||bend.provider.kind===kind) yield {anchor:bend.anchor,bend};
+      }
+    }
+    nearby(x,z,half) {
+      const near=this.candidates;
+      // Cache broad-phase queries over several small substeps, not a full scan
+      // of the forest every frame. For unusually long sweeps expand the query.
+      if(Math.hypot(x-this.queryX,z-this.queryZ)+half>.72) {
+        this.queryX=x;this.queryZ=z;
+        near.length=0;
+        for(const provider of this.providers) {
+          this.query.length=0;
+          provider.nearby(x,z,CONTACT_REACH+half,this.query);
+          for(const anchor of this.query) {
+            if(anchor?.id==null||!Number.isFinite(anchor.x)||!Number.isFinite(anchor.z)) continue;
+            const radius=clamp(anchor.radius||0,0,1.9);
+            const solid=anchor.solidRadius>0 ? clamp(anchor.solidRadius,.008,2.2)+BODY_RADIUS : 0;
+            if(!radius&&!solid) continue;
+            near.push({anchor,provider,radius:radius?radius+BODY_RADIUS:0,
+              disc:solid?{x:anchor.x,z:anchor.z,radius:solid,anchor}:null});
+          }
+        }
+      }
+      return near;
+    }
+    step(dt,rig,x,z,now) {
+      const dx=rig.x-x, dz=rig.z-z, move=Math.hypot(dx,dz);
+      for(const s of this.active.values()) { s.tx=s.tz=0;s.touch=0; }
+      if(move>.000001) {
+        const ground0=rig.ground, eye=rig.eye;
+        const nearby=this.providers.size ? this.nearby(x+dx*.5,z+dz*.5,move*.5) : this.candidates;
+        this.wood.length=0;
+        rig.trunks.nearby(x+dx*.5,z+dz*.5,move*.5,this.wood);
+        if(nearby.length) for(const entry of nearby) {
+          if(!entry.disc) continue;
+          const a=entry.anchor;
+          if(Math.hypot(a.x-x,a.z-z)<entry.disc.radius+move) this.wood.push(entry.disc);
+        }
+        if(this.wood.length) clipWood(rig,x,z,this.wood);
+        if(nearby.length) {
+          const px=rig.x-x,pz=rig.z-z;
+          const travel=Math.hypot(px,pz), speed=travel/dt;
+          if(speed>.12) this.press(nearby,x,z,px,pz,travel,speed,ground0,rig.terrain.height(rig.x,rig.z),eye,now);
+        }
+      }
+      for(const [id,s] of this.active) {
+        // Solve the damped harmonic oscillator analytically. A spring can't
+        // explode or build up drift with uneven frame times. Leaves overshoot
+        // a little on release before settling back exactly at the root pose.
+        const a=s.alpha,w=s.w,k=s.k;
+        const e=Math.exp(-a*dt), c=Math.cos(w*dt), b=Math.sin(w*dt)/w;
+        const dx=s.x-s.tx,dz=s.z-s.tz,vx=s.vx,vz=s.vz;
+        s.x=s.tx+e*(dx*c+(vx+a*dx)*b);
+        s.z=s.tz+e*(dz*c+(vz+a*dz)*b);
+        s.vx=e*(vx*c-(a*vx+k*dx)*b);
+        s.vz=e*(vz*c-(a*vz+k*dz)*b);
+        const len=Math.hypot(s.x,s.z);
+        if(len>s.limit) {
+          const nx=s.x/len,nz=s.z/len;
+          s.x=nx*s.limit;s.z=nz*s.limit;
+          const v=Math.max(0,nx*s.vx+nz*s.vz);
+          s.vx-=v*nx;s.vz-=v*nz;
+        }
+        if(!s.touch&&len<.00075&&Math.hypot(s.vx,s.vz)<.009) this.active.delete(id);
+      }
+    }
+    press(near,x,z,dx,dz,len,speed,g0,g1,eye,now) {
+      const fx=dx/len,fz=dz/len;
+      // Direct strides push a limb farther than a glancing pass. Absolute
+      // speed (not the run key) also keeps sliding and crouching consistent.
+      const pace=.085+.915*Math.pow(clamp((speed-.1)/4.55,0,1),.92);
+      let soundState=null,soundDrive=0;
+      for(const {anchor:a,provider,radius} of near) {
+        if(!radius) continue;
+        const rx=a.x-x,rz=a.z-z;
+        const lead=rx*fx+rz*fz,t=clamp(lead/len,0,1);
+        const nx=rx-dx*t,nz=rz-dz*t,d2=nx*nx+nz*nz;
+        if(d2>=radius*radius || !bodyTouchesHeight(a,mix(g0,g1,t),eye)) continue;
+        const dd=Math.sqrt(d2);
+        const angle=clamp(lead/Math.max(.0001,Math.hypot(rx,rz)),0,1);
+        const inner=ease(0,.88,1-dd/radius);
+        const drive=inner*pace*(.35+.65*angle);
+        if(drive<.012) continue;
+        let s=this.active.get(a.id);
+        if(!s) {
+          if(this.active.size>=MAX_CONTACTS) continue;
+          const tree=provider.kind==='tree';
+          const k=(tree?12:15)*(.72+.28*clamp(a.stiffness??1,.25,2.2));
+          const alpha=k*(tree?.31:.37);
+          s={provider,anchor:a,x:0,z:0,vx:0,vz:0,tx:0,tz:0,touch:0,sounded:0,alpha,
+            w:Math.sqrt(k*k-alpha*alpha),k:k*k,limit:clamp(a.maxBend??(tree?.48:.45),.02,.9)};
+          this.active.set(a.id,s);
+        }
+        if(drive<=s.touch) continue;
+        const side=.70-.41*angle, heading=.58+.24*angle;
+        let ux=fx*heading+(dd>.00001?nx/dd*side:0);
+        let uz=fz*heading+(dd>.00001?nz/dd*side:0);
+        // A twig already pushed past the body travels with that stroke; it
+        // doesn't twitch to the other side on crossing the camera axis.
+        if(lead<0&&s.x*ux+s.z*uz<0) { ux=s.x;uz=s.z; }
+        const scale=s.limit*drive/Math.max(.000001,Math.hypot(ux,uz));
+        s.tx=ux*scale;s.tz=uz*scale;s.touch=drive;
+        if(drive>.12) {
+          // Judge the expected stroke once the body really touches. A brisk
+          // direct pass shouldn't sound quieter just because its impulse
+          // begins a few steps earlier than the centre of contact.
+          const across=Math.abs(rx*fz-rz*fx);
+          const sweep=pace*ease(0,.88,1-across/radius)*(.35+.65*angle);
+          const level=Math.max(drive,.44*drive+.56*sweep);
+          if(level>Math.max(s.sounded+.16,soundDrive)) {
+            soundDrive=level;soundState=s;
+          }
+        }
+      }
+      if(soundState&&now>=this.nextRustle&&this.audio?.vegetationRustle) {
+        this.audio.vegetationRustle(clamp(soundDrive,0,1),soundState.provider.kind,now,soundState.anchor);
+        soundState.sounded=soundDrive;
+        this.nextRustle=now+.25;
       }
     }
   }
@@ -114,10 +305,12 @@
       this.terrain = terrain;
       this.reduce = reduceMotion;
       this.trunks = new Trunks([]);
+      this.vegetationContact = new VegetationContact();
       this.player = {speed: 0, crouching: false, running: false, grounded: true, distance: 0};
       this.jump(viewPresets[0]);
     }
     jump(place) {
+      this.vegetationContact.reset();
       this.x = place.x;
       this.z = place.z;
       this.vx = this.vz = this.vertical = this.phase = this.sway = this.roll = 0;
@@ -152,20 +345,21 @@
       this.aimPitch = clamp(this.aimPitch - dy * lens, -1.533, 1.533);
     }
     zoom(delta) { this.targetFov = clamp(this.targetFov * Math.exp(delta * .0011), 25, 74); }
-    update(dt, input = ZERO) {
+    update(dt, input = ZERO, now = 0) {
       if (!(dt > 0) || !Number.isFinite(dt)) return;
       // Substeps prevent thin tree trunks from being skipped on slow GPUs.
       dt = Math.min(dt, .22);
       const n = Math.ceil(dt * 90);
       let distance = 0;
-      for (let i=0; i<n; i++) distance += this.integrate(dt / n, input);
+      const step=dt/n;
+      for (let i=0; i<n; i++) distance += this.integrate(step, input, now-step*(n-1-i));
       this.player.distance += distance;
       this.player.speed = distance / dt;
       this.player.running = !input.crouch && input.run && this.player.speed > 2.15;
       this.player.crouching = !!input.crouch;
       this.apply();
     }
-    integrate(dt, input) {
+    integrate(dt, input, now) {
       this.turn(input.lookX * 1.58 * dt, input.lookY * 1.32 * dt);
       const lastYaw=this.yaw, lastPitch=this.pitch;
       this.yaw = follow(this.yaw, this.aimYaw, 53, dt);
@@ -188,14 +382,14 @@
       if (this.vx || this.vz) {
         this.x += this.vx * dt;
         this.z += this.vz * dt;
-        this.trunks.resolve(this);
         this.edge = this.x < bounds.west || this.x > bounds.east || this.z < bounds.north || this.z > bounds.south;
         this.x = clamp(this.x, bounds.west, bounds.east);
         this.z = clamp(this.z, bounds.north, bounds.south);
-        this.ground = this.terrain.height(this.x, this.z);
       } else {
         this.edge = false;
       }
+      this.vegetationContact.step(dt,this,oldX,oldZ,now);
+      if(this.x!==oldX||this.z!==oldZ) this.ground = this.terrain.height(this.x, this.z);
       const dist = Math.hypot(this.x-oldX, this.z-oldZ);
       // At rest the third lookout has a slight natural head tilt. Lose
       // it with actual travel or gaze displacement, never a timer at rest.
@@ -1431,6 +1625,9 @@
       this.query=new URLSearchParams(location.search);
       this.minimal=this.query.get('clean')==='1';
       this.debug=this.query.get('debug')==='1';
+      this.showFps=setting('fps')==='1';
+      this.fpsTime=0;
+      this.fpsFrames=0;
       this.pinFrame=this.query.has('frame') && this.minimal;
       this.worldTime=this.pinFrame?clamp(Number(this.query.get('frame'))||0,0,5000):0;
       this.currentView=clamp(parseInt(this.query.get('view'),10)||1,1,viewPresets.length);
@@ -1451,6 +1648,7 @@
       this.frame=this.frame.bind(this);
       this.el.fullscreen.hidden=!document.fullscreenEnabled;
       this.el.stats.hidden=!this.debug;
+      if(this.el['fps-toggle']) this.el['fps-toggle'].checked=this.showFps;
       this.gathering=new BerryGathering(this);
       this.controls=new Controls(this);
       this.setTouch(this.touch);
@@ -1487,6 +1685,11 @@
         this.updateVolume(true);
       });
       ui.quality.addEventListener('change',()=>this.refresh());
+      ui['fps-toggle']?.addEventListener('change',()=>{
+        this.showFps=ui['fps-toggle'].checked;
+        setting('fps',this.showFps?'1':'0');
+        this.refresh();
+      });
       for(const button of ui.views.querySelectorAll('button')) button.addEventListener('click',()=>{
         this.resume(Number(button.dataset.view));
       });
@@ -1528,6 +1731,7 @@
       ui.actions.hidden=this.state!=='playing'||this.minimal||!this.touch||!!this.panorama;
       if(this.minimal||this.state!=='playing') ui.toast.hidden=true;
       if(this.state!=='playing'||this.minimal||this.panorama) this.gathering.reset();
+      this.refreshFps();
       if(this.state==='menu') {
         ui['menu-heading'].textContent=this.panorama?'Панорамы поля':this.beforeMenu==='playing'?'Пауза':'Летнее поле';
         const pending=this.quality!==this.pickedQuality();
@@ -1536,6 +1740,33 @@
           if(Number(button.dataset.view)===this.currentView) button.setAttribute('aria-current','true');
           else button.removeAttribute('aria-current');
         }
+      }
+    }
+    refreshFps() {
+      const row=this.el['fps-setting'], hud=this.el['fps-hud'];
+      if(row)row.hidden=!!this.panorama;
+      if(!hud)return;
+      hud.hidden=!this.showFps||this.debug||this.minimal||!!this.panorama||this.state!=='playing';
+      if(hud.hidden) {
+        this.fpsTime=this.fpsFrames=0;
+        hud.textContent='— FPS';
+      }
+    }
+    updateFps(elapsed) {
+      const hud=this.el['fps-hud'];
+      if(!hud||hud.hidden)return;
+      // Use un-clamped render intervals, not the physics timestep. A
+      // suspended or hidden tab must not become one very slow game frame.
+      if(elapsed<=0||elapsed>1){
+        this.fpsTime=this.fpsFrames=0;
+        hud.textContent='— FPS';
+        return;
+      }
+      this.fpsTime+=elapsed;
+      this.fpsFrames++;
+      if(this.fpsTime>=.5){
+        hud.textContent=Math.round(this.fpsFrames/this.fpsTime)+' FPS';
+        this.fpsTime=this.fpsFrames=0;
       }
     }
     pickedQuality(){return this.el.high.checked?'high':'low';}
@@ -1735,7 +1966,8 @@
       this.camera=new T.PerspectiveCamera(58,innerWidth/Math.max(1,innerHeight),.075,5500);
       this.walker=new Walker(this.camera,root.MeadowTerrain,this.reduce);
       this.ctx={THREE:T, camera:this.camera, mobile:this.mobile, player:this.walker.player,
-        terrain:root.MeadowTerrain, reducedMotion:this.reduce, viewRevision:0, viewNumber:this.currentView, berryHarvest:new Set()};
+        terrain:root.MeadowTerrain, reducedMotion:this.reduce, viewRevision:0, viewNumber:this.currentView,
+        berryHarvest:new Set(),vegetationContact:this.walker.vegetationContact};
       const options={
         antialias:!this.mobile||this.quality==='high', alpha:false, stencil:false, depth:true,
         powerPreference:'high-performance', preserveDrawingBuffer:false
@@ -1784,6 +2016,7 @@
         try { component?.dispose?.(); } catch(error) { console.warn('Cleanup:',error); }
       }
       this.components.length=0;
+      this.ctx?.vegetationContact?.clear();
       clearScene(this.scene);
       this.renderer?.renderLists?.dispose?.();
     }
@@ -1921,6 +2154,7 @@
       this.fly=add(new Visitor(ctx));
       this.glint=add(new SunGlint(ctx));
       if(!this.audio) this.audio=ctx.audio=root.MeadowAudio.build(ctx);
+      ctx.vegetationContact.audio=this.audio;
       this.updateVolume();
       const waiting=this.components.map(system=>system.ready).filter(p=>p?.then);
       // Where parallel compilation exists, overlap it with image decode.
@@ -1975,7 +2209,7 @@
       try {
         if(playing) {
           const input=this.controls.read();
-          this.walker.update(dt,input);
+          this.walker.update(dt,input,this.worldTime);
           if(this.walker.player.speed>.05 || input.lookX || input.lookY || input.crouch) this.currentView=0;
           if(this.walker.edge&&stamp-this.lastEdge>8500) {
             this.toast('Здесь поле заканчивается. Развернитесь, чтобы пойти обратно.');
@@ -1985,6 +2219,7 @@
         }
         this.renderWorld(dt);
         if(this.debug&&!this.panorama) this.stats(elapsed);
+        if(playing&&this.showFps) this.updateFps(elapsed);
       } catch(error) { this.report(error); }
     }
     stats(elapsed) {
@@ -2033,7 +2268,7 @@
 
   if(typeof document==='undefined' && typeof module==='object') {
     // The controller and geometry are also testable without a browser/GPU.
-    module.exports={supportsLegacy,Walk,BerryGathering,Walker,Trunks,Daylight,SunGlint,Visitor,Controls,PixelBudget,Panorama,viewPresets,bounds,sunVector,ZERO};
+    module.exports={supportsLegacy,Walk,BerryGathering,Walker,Trunks,VegetationContact,Daylight,SunGlint,Visitor,Controls,PixelBudget,Panorama,viewPresets,bounds,sunVector,ZERO};
     return;
   }
   new Walk().init();

@@ -320,9 +320,13 @@
     [[119.56,-15.72],[119.03,-14.73],[118.82,-13.81],[117.97,-12.70],[117.58,-12.00]],
     [[131.42,-18.85],[131.43,-18.08],[131.67,-17.52],[132.08,-16.94],[132.61,-16.13]]
   ];
-  const pathTexW=512,pathTexH=256;
+  const pathTexW=1024,pathTexH=512;
   const pathScaleX=pathTexW/(pathBounds.xEnd-pathBounds.x);
   const pathScaleZ=pathTexH/(pathBounds.zEnd-pathBounds.z);
+  const vergeCell=3;
+  const vergeCols=Math.ceil((pathBounds.xEnd-pathBounds.x)/vergeCell);
+  const vergeRows=Math.ceil((pathBounds.zEnd-pathBounds.z)/vergeCell);
+  const vergeTiles=new Uint8Array(vergeCols*vergeRows);
   let treadPixels;
   function treadSpline(knots) {
     const points=[];
@@ -348,45 +352,77 @@
     const rgba=new Uint8Array(pathTexW*pathTexH*4);
     for(const route of treadKnots) {
       const curve=treadSpline(route);
+      let walked=0;
       for(let n=1;n<curve.length;n++){
         const [ax,az,aw]=curve[n-1],[bx,bz,bw]=curve[n];
-        const dx=bx-ax,dz=bz-az, inv=1/(dx*dx+dz*dz);
-        const left=max(0,floor((min(ax,bx)-1.2-pathBounds.x)*pathScaleX));
-        const right=min(pathTexW-1,Math.ceil((max(ax,bx)+1.2-pathBounds.x)*pathScaleX));
-        const top=max(0,floor((min(az,bz)-1.2-pathBounds.z)*pathScaleZ));
-        const bottom=min(pathTexH-1,Math.ceil((max(az,bz)+1.2-pathBounds.z)*pathScaleZ));
+        const dx=bx-ax,dz=bz-az,len=Math.sqrt(dx*dx+dz*dz),inv=1/(len*len);
+        const left=max(0,floor((min(ax,bx)-1.44-pathBounds.x)*pathScaleX));
+        const right=min(pathTexW-1,Math.ceil((max(ax,bx)+1.44-pathBounds.x)*pathScaleX));
+        const top=max(0,floor((min(az,bz)-1.44-pathBounds.z)*pathScaleZ));
+        const bottom=min(pathTexH-1,Math.ceil((max(az,bz)+1.44-pathBounds.z)*pathScaleZ));
         for(let iz=top;iz<=bottom;iz++)for(let ix=left;ix<=right;ix++) {
           const x=pathBounds.x+(ix+.5)/pathScaleX, z=pathBounds.z+(iz+.5)/pathScaleZ;
           const q=sat(((x-ax)*dx+(z-az)*dz)*inv);
           const u=x-ax-dx*q,v=z-az-dz*q;
           const dist=Math.sqrt(u*u+v*v);
-          if(dist>.93)continue;
-          const width=lerp(aw,bw,q)+.091*noise(1.7*x-2,1.44*z+28.1)+
-            .070*noise(x*4.85+1.1,z*4.37-51.2)+.052*noise(.57*x,.63*z);
+          if(dist>1.41)continue;
+          const across=(u*dz-v*dx)/len;
+          const broad=noise(.83*x+.61*z-2,1.12*z-.17*x+28.1);
+          const breaks=noise(x*3.23-z*.96+1.1,z*4.34+x*.67-51.2);
+          const narrow=noise(x*8.15+1.3,z*7.7+6.32);
+          const width=lerp(aw,bw,q)+.144*broad+.104*breaks+.041*narrow;
           const fade=smooth(0,(route===treadKnots[0]?24:9),n+q)*
                      smooth(0,(route===treadKnots[0]?29:9),curve.length-1-n+1-q);
-          const edge=1.-smooth(max(.09,width-.270),width+.305,dist);
+          // Paint a long, light outer feather with irregular re-entry of
+          // roots, rather than a single high-contrast cut down the woods.
+          const inner=max(.077,width-.283);
+          const edge=1.-smooth(inner,width+.34+.159*max(0.,broad),dist);
+          const fringe=fade*(1.-smooth(width+.08,width+.70+.16*broad,dist));
           const k=(ix+iz*pathTexW)*4;
           const worn=fade*edge;
-          const grit= .5+.5*noise(x*2.15+.37*z+8.29,z*3.47-.43*x-12.14);
+          // Individual foot pressure marks are slight, overlapping scuffs,
+          // not repeated clear bootprints. Ancient litter stays between them.
+          const step=(walked+q*len)*1.31+noise(x*.72,z*.43)*.19;
+          const foot=floor(step), ease=step-foot;
+          const sidestep=(foot&1?.087:-.087)+.037*hash(foot+17,21);
+          const press=(1.-smooth(.04,.31,abs(ease-.48)))*
+                      (1.-smooth(.028,.148,abs(across-sidestep)))*
+                      smooth(-.72,.35,hash(foot+33,148));
+          const grit=.45+.46*noise(x*2.15+.37*z+8.29,z*3.47-.43*x-12.14);
           const patch=smooth(.20,.75,.49+.34*noise(x*.92+41.2,z*.83-83.6)
-                                         +.33*noise(x*3.48+12.1,z*2.85-4.38));
-          rgba[k]=max(rgba[k],Math.round(worn*255));
-          rgba[k+1]=Math.round(255*grit);
-          rgba[k+2]=Math.round(255*patch);
-          rgba[k+3]=255;
+                                         +.33*noise(x*3.48+12.1,z*2.85-4.38)
+                                         -.13*press);
+          const r=Math.round(worn*255), a=Math.round(fringe*255);
+          if(r>=rgba[k]&&a>=rgba[k+3]) {
+            rgba[k+1]=Math.round(255*sat(grit+.12*press));
+            rgba[k+2]=Math.round(255*patch);
+          }
+          rgba[k]=max(rgba[k],r);rgba[k+3]=max(rgba[k+3],a);
+          if(a>=12)vergeTiles[floor((x-pathBounds.x)/vergeCell)+
+                               floor((z-pathBounds.z)/vergeCell)*vergeCols]=1;
         }
+        walked+=len;
       }
     }
     return treadPixels=rgba;
   }
-  function pathCore(x,z) {
+  function treadSample(x,z,channel) {
     if(x<=pathBounds.x||x>=pathBounds.xEnd||z<=pathBounds.z||z>=pathBounds.zEnd)return 0;
     const a=max(0,min(pathTexW-1.00001,(x-pathBounds.x)*pathScaleX-.5));
     const b=max(0,min(pathTexH-1.00001,(z-pathBounds.z)*pathScaleZ-.5));
     const i=a|0,j=b|0,d=treadPixels||treadAtlas();
-    const p=(i+j*pathTexW)*4,stride=pathTexW*4;
+    const p=(i+j*pathTexW)*4+channel,stride=pathTexW*4;
     return lerp(lerp(d[p],d[p+4],a-i),lerp(d[p+stride],d[p+stride+4],a-i),b-j)/255;
+  }
+  function pathCore(x,z) { return treadSample(x,z,0); }
+  function pathVerge(x,z) { return treadSample(x,z,3); }
+  function pathPatch(x,z,size) {
+    if(x>=pathBounds.xEnd||x+size<=pathBounds.x||z>=pathBounds.zEnd||z+size<=pathBounds.z)return false;
+    if(!treadPixels)treadAtlas();
+    const a=max(0,floor((x-pathBounds.x)/vergeCell)),b=min(vergeCols-1,floor((x+size-pathBounds.x)/vergeCell));
+    const c=max(0,floor((z-pathBounds.z)/vergeCell)),d=min(vergeRows-1,floor((z+size-pathBounds.z)/vergeCell));
+    for(let j=c;j<=d;j++)for(let i=a;i<=b;i++)if(vergeTiles[i+j*vergeCols])return true;
+    return false;
   }
 
   // The small brook follows the west combe. A monotone longitudinal water
@@ -510,6 +546,43 @@
     W[p]=moisture(x,z);
     B[p]=worn(x,z);
   }
+  // Procedural wear used to make metre-scale holes even in completely open
+  // pasture. It gates both rooted grass and the rasterized soil paint, so
+  // repair it on the shared, world-fixed grid rather than hiding it with
+  // a tint or filling it with camera-following geometry. Light wear stays.
+  function mendOpenSward() {
+    // At 2 m resolution the samples supporting a tread can lie beside it.
+    // Preserve all four surrounding corners, not merely the exact centre.
+    const trails=treadKnots.map(treadSpline);
+    const treadGuard=3.70,guard=treadGuard*treadGuard;
+    for(let j=1;j<nz-1;j++){
+      const z=z0+j*STEP;
+      if(z<=-419||z>=143)continue;
+      const apron=smooth(-419,-396,z)*(1.-smooth(117,143,z));
+      for(let i=1;i<nx-1;i++){
+        const p=j*nx+i, x=x0+i*STEP, scar=B[p];
+        if(scar<=.235||F[p]>=.36||abs(x)>=256)continue;
+        if(x>pathBounds.x-treadGuard&&x<pathBounds.xEnd+treadGuard&&
+           z>pathBounds.z-treadGuard&&z<pathBounds.zEnd+treadGuard&&
+           trails.some(route=>route.some(([a,b])=>(x-a)**2+(z-b)**2<guard)))continue;
+        if(z>streamEnd-4&&z<streamStart+4&&x>-121&&x<-75){
+          const row=streamRows(max(streamEnd,min(streamStart,z)));
+          // Include the corner supports of the gravel band and steep lip.
+          if(abs(x-streamPick(row,0))<2.64+streamPick(row,1)*1.80)continue;
+        }
+        const dx=(H[p+1]-H[p-1])/(2*STEP), dz=(H[p+nx]-H[p-nx])/(2*STEP);
+        const rock=smooth(.68,.92,Math.sqrt(dx*dx+dz*dz));
+        // A cell touching the deep woods still contributes to the same
+        // sampled woodland triangle from the pasture side of its boundary.
+        const crown=max(F[p-1],F[p+1],F[p-nx-1],F[p-nx],F[p-nx+1],F[p+nx-1],F[p+nx],F[p+nx+1]);
+        const meadow=(1.-smooth(.054,.36,F[p]))*(1.-smooth(.38,.70,crown));
+        const recovery=.95*apron*(1.-smooth(224,256,abs(x)))*meadow*(1.-rock)
+                      *smooth(.235,.56,scar);
+        B[p]=lerp(scar,.130+.040*(1.-W[p]),recovery);
+      }
+    }
+  }
+  mendOpenSward();
   function sample(field,x,z) {
     const a=(x-x0)/STEP,b=(z-z0)/STEP;
     const i=a|0,j=b|0;
@@ -566,6 +639,69 @@
   function humidity(x,z) { return near(x,z)?sample(W,x,z):moisture(x,z); }
   function bare(x,z) { return near(x,z)?sample(B,x,z):worn(x,z); }
   function isForest(x,z) { return forest(x,z) >= .5; }
+
+  // The cut exposes both steep combe faces almost head-on to a walker on
+  // the brook. Build a small world-space map for replacing their large
+  // panels with actual rooted blades. Flat turf and the wet cut are not
+  // part of this map; neither the relief nor the brook masks are changed.
+  const creekFaceBounds=Object.freeze({x:-127,z:-164,xEnd:-59,zEnd:-57});
+  const facePitch=.75;
+  const faceCols=1+Math.ceil((creekFaceBounds.xEnd-creekFaceBounds.x)/facePitch);
+  const faceRows=1+Math.ceil((creekFaceBounds.zEnd-creekFaceBounds.z)/facePitch);
+  let creekFaceValues;
+  function creekFaceMap() {
+    if(creekFaceValues)return creekFaceValues;
+    const field=new Uint8Array(faceCols*faceRows);
+    for(let j=0,k=0;j<faceRows;j++) {
+      const z=creekFaceBounds.z+j*facePitch;
+      const end=smooth(-164,-139,z)*(1.-smooth(-76,-57,z));
+      const brook=streamAt(z);
+      if(!brook||end<.002){k+=faceCols;continue;}
+      for(let i=0;i<faceCols;i++,k++) {
+        const x=creekFaceBounds.x+i*facePitch;
+        const across=x-brook.x,side=across<0?-1:1,dist=abs(across);
+        const toe=dist-brook.half;
+        const reach=(1.-smooth(20.,32.,toe))*smooth(-.19,2.38,toe);
+        if(reach<.005)continue;
+        const y=height(x,z),above=y-brook.y;
+        const dry=smooth(.18,.69,above);
+        if(above<.17||streamBed(x,z,.26))continue;
+        // The narrow turf toe can be level before rising into the face.
+        // On that ledge use blades too, without planting the exposed bars.
+        const turfToe=smooth(-.15,.84,toe)*(1.-smooth(3.2,7.7,toe))*smooth(.17,.48,above);
+        const rise=side*(height(x+1.4,z)-height(x-1.4,z))/2.8;
+        const next=(height(x+2.56*side,z)-y)/2.56;
+        // A broad sample spans both triangles of the ground, so narrow
+        // changes of slope cannot draw rows of missing or restored cards.
+        const slope=max(rise,.89*next);
+        const steep=smooth(.16,.59,slope);
+        const woodland=1.-.84*smooth(.52,.98,forest(x,z))*smooth(6.,16.,dist);
+        const texture=.92+.08*noise(x*.18+z*.051,z*.216-39.2);
+        field[k]=Math.round(255*sat(end*max(reach*dry*steep,.94*turfToe)*woodland*texture));
+      }
+    }
+    return creekFaceValues=field;
+  }
+  function creekFace(x,z) {
+    const b=creekFaceBounds;
+    if(x<=b.x||x>=b.xEnd||z<=b.z||z>=b.zEnd)return 0;
+    const a=(x-b.x)/facePitch,v=(z-b.z)/facePitch;
+    const i=a|0,j=v|0,p=i+j*faceCols, field=creekFaceValues||creekFaceMap();
+    const mask=lerp(lerp(field[p],field[p+1],a-i),lerp(field[p+faceCols],field[p+faceCols+1],a-i),v-j);
+    // Bilinear sampling must not bridge across the exact, curving boundary
+    // of exposed stones or the low-water thread.
+    return mask>0.&&!streamBed(x,z,.28)?mask/255:0.;
+  }
+  function creekFacePatch(x,z,size) {
+    const b=creekFaceBounds;
+    if(x>=b.xEnd||z>=b.zEnd||x+size<=b.x||z+size<=b.z)return false;
+    const a=max(0,floor((x-b.x)/facePitch)), r=min(faceCols-1,Math.ceil((x+size-b.x)/facePitch));
+    const q=max(0,floor((z-b.z)/facePitch)), bottom=min(faceRows-1,Math.ceil((z+size-b.z)/facePitch));
+    const field=creekFaceValues||creekFaceMap();
+    for(let j=q;j<=bottom;j++)for(let i=a;i<=r;i++)if(field[i+j*faceCols]>13)return true;
+    return false;
+  }
+
 
 
   // Ground far from a visitor steps out 2, 4, 8, 16, 32, 64 m. The
@@ -1268,6 +1404,26 @@
     gLoam*=.75+.43*earth.r+.32*(tufts.g-.5);
     float gPatch=smoothstep(.16,.84,leafLitter);
     gColour=mix(gColour,gLoam,gPatch*(1.-gHorizon*.32));
+    // At this footprint individual stems cannot resolve, but mats of matted
+    // leaves and young grassy drifts still can. Thread that surface through
+    // the mid-field so isolated grass cards never sit on single-tone earth.
+    // The textures are filtered, stable in world space, and neutral in hue.
+    float pasture=smoothstep(42.,105.,gd)*(1.-smoothstep(1040.,1800.,gd))
+      *(1.-smoothstep(.055,.375,gForest))*(1.-.69*smoothstep(.10,.74,gUnder))
+      *(1.-smoothstep(.19,.62,vGroundHabitat.z))*(1.-vGroundCreek.x);
+    if(pasture>.003) {
+      vec2 bank=mat2(.947,.321,-.321,.947)*gp;
+      vec2 curl=(farBands.rg-.5)*.51+(earth.rg-.5)*.125;
+      vec4 sward=texture2D(gPattern,bank*vec2(.0147,.0239)+curl+vec2(.36,.17));
+      vec2 nap=mat2(.791,-.612,.612,.791)*bank;
+      vec4 thatch=texture2D(gPattern,nap*vec2(.0373,.0581)+.67*curl+vec2(.71,.34));
+      float weave=dot(sward.rga-vec3(.50,.50,.467),vec3(.71,.51,.51))+
+                  dot(thatch.rga-vec3(.50,.50,.467),vec3(.29,.48,.35))+
+                  .30*(tufts.g-.5);
+      // Less than a fifth of the meadow's original brightness, regardless
+      // of slope; lighting, the green pigments and aerial haze remain intact.
+      gColour*=1.+pasture*clamp(weave,-.19,.19);
+    }
     if(gd<34.0) {
       // Trigonometric bases are constants to keep tangent conversion exact.
       // A and B have unrelated pitches, origins and rotations.
@@ -1402,38 +1558,48 @@
       float edge=clamp(vGroundCreek.x+(tufts.r-.5)*.16+(pebble.r-.5)*.12,0.,1.);
       gColour=mix(gColour,mineral,smoothstep(.08,.85,edge));
     }
+    float outsideTread=1.;
     vec2 pathUV=(gp-gPathRegion.xy)*gPathRegion.zw;
     if(all(greaterThan(pathUV,vec2(0.))) && all(lessThan(pathUV,vec2(1.)))) {
-      vec3 tread=texture2D(gFootpath,pathUV).rgb;
-      if(tread.r>.007) {
-        float compaction=smoothstep(.19,.89,tread.r);
+      vec4 tread=texture2D(gFootpath,pathUV);
+      if(tread.a>.005) {
+        outsideTread=1.-smoothstep(.005,.19,tread.a);
+        float compaction=smoothstep(.28,.92,tread.r);
         vec2 mulchUV=mat2(.92,.39,-.39,.92)*gp*.66;
         vec3 chips=texture2D(gGravel,mulchUV*.59).rgb;
         vec3 quartz=texture2D(gGravel,vec2(-mulchUV.y,mulchUV.x)*1.54+vec2(.37,.79)).rgb;
         vec4 grit=texture2D(gPattern,mulchUV*2.5);
+        vec4 chaff=texture2D(gPattern,mat2(.58,-.81,.81,.58)*mulchUV*.70+vec2(.21,.57));
         vec3 soil=texture2D(gSoil,mulchUV+vec2(.34,.63)).rgb;
         vec3 fallen=texture2D(gLeaf,mulchUV*.64+vec2(.68,.23)).rgb;
         float stones=smoothstep(.47,.67,chips.r)*(.31+tread.g*.62);
         float splinter=smoothstep(.075,.28,(grit.a-.47)*1.7+(grit.g-.5)*.62);
         float fibre=(grit.a-.47)*(.54-.19*compaction);
         vec3 humus=mix(vec3(.068,.048,.025),vec3(.119,.086,.049),tread.b);
-        float earthGain=max(.4,.60+.41*tread.g+fibre+.75*(grit.g-.5)
-                                 +1.19*(chips.g-.47));
+        float earthGain=max(.36,.56+.42*tread.g+fibre+.83*(grit.g-.5)
+                                 +1.23*(chips.g-.47)+.25*(chaff.a-.47));
         vec3 mineral=mix(vec3(.118,.100,.072),vec3(.252,.222,.168),chips.b);
         float dryLeaf=max(smoothstep(.045,.24,fallen.r-fallen.g),splinter*.58)*
                             (1.-.57*compaction);
         vec3 treadAlbedo=humus*earthGain+gScans*vec3(.12,.078,.045)*
                         max(-.18,soil.r*1.65+soil.g*.68-.42);
-        treadAlbedo=mix(treadAlbedo,vec3(.161,.104,.047),dryLeaf*.60);
+        treadAlbedo=mix(treadAlbedo,vec3(.166,.108,.046),dryLeaf*.67);
+        float leafMat=smoothstep(.20,.68,chaff.r*.61+grit.a*.39)*(1.-.52*compaction);
+        vec3 litter=mix(vec3(.048,.038,.019),vec3(.121,.083,.045),
+                        clamp(.34+.68*splinter+.22*(chips.g-.5),0.,1.));
+        treadAlbedo=mix(treadAlbedo,litter,.37*leafMat);
         treadAlbedo=mix(treadAlbedo,mineral,stones*(.27+.38*compaction));
         treadAlbedo+=vec3(.087,.073,.052)*smoothstep(.59,.78,quartz.r)*
                       (.28+.44*compaction);
         float moss=smoothstep(.54,.77,.44*tread.b+.56*grit.r)*(1.-compaction);
         treadAlbedo=mix(treadAlbedo,vec3(.061,.079,.023),.63*moss);
         treadAlbedo*=1.-gUnder*(.32+.36*forestDepth);
-        float fringe=(grit.a-.47)*.37+(grit.r-.5)*.21;
-        float scuffed=smoothstep(.045,.91,tread.r+fringe*tread.r*(1.-tread.r));
-        gColour=mix(gColour,treadAlbedo,scuffed);
+        float splits=(grit.a-.47)*.52+(grit.r-.5)*.29+(chaff.r-.5)*.84;
+        float spread=tread.a*(1.-tread.r);
+        float scuffed=smoothstep(-.02,.93,tread.r+splits*spread)*smoothstep(.0,.32,tread.a);
+        float verge=(.090+.28*leafMat)*spread*smoothstep(.007,.38,tread.a);
+        gColour=mix(gColour,mix(treadAlbedo,litter,.63),verge);
+        gColour=mix(gColour,treadAlbedo,scuffed*.94);
         // Flatten the taller leaf-scan bump, not the underlying terrain
         // normal. Grains remain matte while root geometry catches real light.
         gFineNormal*=1.-.64*scuffed;
@@ -1446,6 +1612,26 @@
     float openCombe=combe*(1.-gForest)*(1.-vGroundCreek.x)*(1.-gUnder);
     float litKnolls=smoothstep(.22,.80,.62*earth.g+.38*tufts.r);
     gColour*=1.+(vec3(.139,.175,.064)+vec3(.047,.064,.035)*litKnolls)*openCombe;
+    // Under a real woodland canopy, weathered leaves read as umber
+    // and damp hollows as olive moss, not grey dust. Reuse the stationary
+    // wetness and litter channels; the scans still own the fine texture.
+    float forestFloor=smoothstep(.16,.68,gForest)*
+      smoothstep(.13,.50,gUnder+.27*gForest)*(1.-smoothstep(48.,111.,gd));
+    forestFloor*=outsideTread*(1.-smoothstep(0.,.064,vGroundCreek.x))*(1.-combe);
+    if(forestFloor>.001) {
+      float duff=smoothstep(.28,.70,.52*earth.r+.48*tufts.a);
+      float mossBed=smoothstep(.38,.655,.46*patchTone+.34*earth.g+.20*tufts.r);
+      mossBed*=.44+.56*smoothstep(.27,.75,.66*tufts.g+.34*farBands.r);
+      vec3 humusHue=mix(vec3(1.27,.970,.68),vec3(1.48,.930,.53),duff);
+      vec3 mossHue=mix(vec3(1.02,1.139,.47),vec3(.85,1.24,.46),mossBed);
+      vec3 floorHue=mix(humusHue,mossHue,mossBed);
+      // Reassign albedo chroma, not illumination. Preserve the existing
+      // scan contrasts, tree shade and daylight, even in the darkest hollows.
+      const vec3 luma=vec3(.2126,.7152,.0722);
+      vec3 floorColour=gColour*floorHue;
+      floorColour*=dot(gColour,luma)/max(.00001,dot(floorColour,luma));
+      gColour=mix(gColour,floorColour,.91*forestFloor);
+    }
     diffuseColor.rgb=gColour*(1.02-.18*cloud);
   `;
 
@@ -1608,10 +1794,14 @@
           const radius=.5+1.6*R();
           const strength=value*(.48+1.13*R())*(R()<.07?2.16:1.);
           const straw=(dry?29:9)*R();
+          // Stagger the real blade feet within the tuft: one continuous,
+          // fully opaque root row mip-filtered into a dark horizontal dash.
+          const phase=base*.139+fall*7.31,seat=2+5*(phase-floor(phase));
           for(let j=0;j<=tall;j++) {
             const t=j/tall;
             const x=base+lean*t+sweep*(t-t*t);
-            mark(x,j+2,radius*(1.-t*t),strength*(.64+.58*t),straw,hue);
+            const width=radius*(.54+.46*smooth(.0,.30,t))*(1.-t*t);
+            mark(x,j+seat,width,strength*(.78+.44*t),straw,hue);
           }
         }
         // Stray flowering stalks and narrow seed heads catching light.
@@ -1648,6 +1838,7 @@
     varying vec3 vTurf;
     varying vec2 vSlope;
     varying float vRise;
+    varying float vBladeV;
     void main() {
       vec3 eye=cameraPosition-shoot.xyz;
       float d=length(eye);
@@ -1668,7 +1859,9 @@
                    +.10*sin(.84*xz.x+.41*xz.y-1.95*gClock);
       vec2 tip=vec2(1.,.34)*gust*.075*position.y;
       float factor=smoothstep(.49*tone.b,.49*tone.b+.51,energy);
-      float h=shoot.y+dot(spread,blade.xy)-.026+position.y*shoot.w*factor;
+      // Fade a thin silhouette into the adjacent sward without compressing
+      // it into a strip just above the ground at either end of the band.
+      float h=shoot.y+dot(spread,blade.xy)-.026+position.y*shoot.w*(.76+.24*factor);
       vec4 mvPosition=modelViewMatrix*vec4(shoot.x+spread.x+tip.x,h,shoot.z+spread.y+tip.y,1.);
       gl_Position=projectionMatrix*mvPosition;
       #include <fog_vertex>
@@ -1678,8 +1871,9 @@
       vCellUV=(vec2(mod(variant,8.),floor(variant/8.))+uv)*vec2(.125,.25);
       vSlope=xz;
       vRise=factor;
+      vBladeV=uv.y;
       float lambert=max(.0,dot(gLight,normalize(vec3(-blade.x,1.,-blade.y))));
-      float light=(.54+.77*lambert)*(.781+.434*tone.g)*(1.-.79*tone.a);
+      float light=(.54+.77*lambert)*(.781+.434*tone.g)*(1.-.745*tone.a);
       vTurf=mix(vec3(.098,.143,.024),vec3(.043,.089,.009),tone.r)*light*seasonTint(xz,tone.r);
     }
   `;
@@ -1693,13 +1887,20 @@
     varying vec3 vTurf;
     varying vec2 vSlope;
     varying float vRise;
+    varying float vBladeV;
     void main() {
       vec4 p=texture2D(strokes,vCellUV);
-      if(p.a<.275+.50*(1.-vRise))discard;
+      float stalk=smoothstep(.025,.20,vBladeV);
+      float fade=1.-vRise;
+      if(p.a*(.28+.72*stalk)<.26+.76*fade*fade)discard;
       vec3 traits=p.rgb/p.a;
       float sun=texture2D(gWeather,(vSlope-vec2(5.2,1.77)*gClock)/9600.).r;
       float edge=smoothstep(.285,.749,p.a);
       float sheen=mix(.916,.153+traits.r*3.20,.71+.29*edge);
+      // A subpixel bundle mixes with nearby blades, not black leaf edges.
+      // Keep the hill's shade in vTurf but retire the dark strokes produced
+      // by the stand-alone atlas contrast, especially low in each tuft.
+      sheen=mix(.92,clamp(sheen,.70,1.42),.50+.10*smoothstep(.13,.41,vBladeV));
       float warm=traits.b-.5;
       vec3 colour=vTurf*vec3(1.+warm*.52,1.,1.-warm*.36);
       colour+=vec3(.24,.119,.003)*traits.g*(.22+.78*smoothstep(.14,.55,traits.g));
@@ -1802,11 +2003,14 @@
         let a=i*n+u,b=j*n+v;
         if(small&&hash(a-719,b-628)<.09)continue;
         let fx=.5+.66*hash(a+571,b-628),fz=.5+.66*hash(a+251,b+819);
+        let openFill=false;
         if(extra){
           // Keep the existing pasture untouched. Drop a second group only
           // into the gaps between four original cells, never directly onto
           // a standing tuft. Resolves at ~80–250 m with the same two faces.
-          if(hash(a-1051,b+923)<-.22)continue;
+          const chance=hash(a-1051,b+923);
+          if(chance<-.43)continue;
+          openFill=chance<-.22;
           fx=.99+.22*hash(a+839,b-517);fz=.99+.22*hash(a-361,b+647);
           let crowded=false;
           for(let zz=0;zz<=1&&!crowded;zz++)for(let xx=0;xx<=1;xx++){
@@ -1818,9 +2022,11 @@
           a+=1739;b-=1103;
         }
         const x=X+step*(u+fx),z=Z+step*(v+fz);
-        if(!near(x,z)||streamBed(x,z,.08)||(extra&&bare(x,z)>.42)||pathCore(x,z)>.22)continue;
+        if(!near(x,z)||streamBed(x,z,.08)||(extra&&bare(x,z)>.42)||pathVerge(x,z)>.042)continue;
+        const combe=creekFace(x,z);
+        if(combe>.13 && .5+.5*hash(a+1799,b-223)>1.-smooth(.13,.74,combe))continue;
         const f=forest(x,z);
-        if(f>.57+.23*hash(a+977,b+263))continue;
+        if(f>.57+.23*hash(a+977,b+263)||(openFill&&(f>.27||bare(x,z)>.30)))continue;
         const r=count*4, y=height(x,z), wet=humidity(x,z);
         const vigor=sat(.36+.24*wet+.44*hash(a+720,b-529));
         yMin=min(yMin,y); yMax=max(yMax,y);
@@ -2187,9 +2393,10 @@
       seed=(hash(plot,k+1191)*2147483647)|0;
       const X=(ix+R())*litterSize,Z=(iz+R())*litterSize;
       if(streamBed(X,Z,-.12))continue;
-      const tread=pathCore(X,Z),woods=forest(X,Z),scar=max(bare(X,Z),tread*.79);
+      const tread=pathCore(X,Z),verge=pathVerge(X,Z);
+      const woods=forest(X,Z),scar=max(bare(X,Z),tread*.66);
       const shade=typeof ctx.treeShade==='function' ? sat(ctx.treeShade(X,Z)||0) : .6*woods;
-      if(R()>.036+woods*.54+shade*.36+scar*.38+.21*tread)continue;
+      if(R()>.036+woods*.54+shade*.36+scar*.38+.18*tread+.21*verge*(1.-tread))continue;
       const j=used++*5;
       samples[j]=X;samples[j+1]=Z;samples[j+2]=scar;samples[j+3]=shade;samples[j+4]=seed;
     }
@@ -2570,6 +2777,6 @@
   }
 
 
-  window.MeadowTerrain={height, forest, clearing, isForest, humidity, bare, pathCore, pathBounds, streamStart, streamEnd, streamAt, streamNear, streamBed, build};
+  window.MeadowTerrain={height, forest, clearing, isForest, humidity, bare, pathCore, pathVerge, pathPatch, pathBounds, creekFace, creekFacePatch, creekFaceBounds, streamStart, streamEnd, streamAt, streamNear, streamBed, build};
 })();
 

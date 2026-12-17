@@ -2924,20 +2924,23 @@ void main() {
       options.inner*=reach; options.outer*=reach;
       layers.push(makeLayer(T,group,terrain,setup,shared,stream,options,model));
     }
+    // High resolves whole curls before they reach the near sightline.
+    // The full-size ring leads the vertex morph; that morph finishes before
+    // either topology swaps, with a separate final fade into rooted sward.
     layer({kind:'BLADE',label:'fescues',size:quality(2.5,2.5,2.5),max:quality(10,9,8),salt:98851,
       compact:budget.clipFescue!==false,
-      density:quality(99,62,41),inner:quality(4.9,4.1,3.55),outer:quality(8.15,7.05,5.95),
-      scale:quality(1.,1.13,1.26),order:2,focus:quality(5.72,1.48,0),fullDetail:quality(4.62,undefined,undefined),
+      density:quality(99,62,41),inner:quality(6.78,4.1,3.55),outer:quality(9.52,7.05,5.95),
+      scale:quality(1.,1.13,1.26),order:2,focus:quality(7.77,1.48,0),fullDetail:quality(6.82,undefined,undefined),
       detail:low?null:ribbon(false,true)},ribbon(false));
     layer({kind:'BLADE',label:'young meadow grass',size:quality(2.5,2.5,2.5),
       lowWeave:true,woodFill:quality(.33,.40,.48),max:quality(7,6,6),salt:63279,density:quality(58,39,25),
-      inner:quality(2.62,2.0,1.42),outer:quality(4.98,3.98,3.28),
+      inner:quality(3.55,2.0,1.42),outer:quality(6.15,3.98,3.28),
       scale:quality(1.,1.16,1.33),order:2},undergrass());
     if(budget.arches!==false)layer({kind:'ARCH',label:'crossing flag leaves',
       size:quality(4.5,4.5,4),max:quality(3,2,1),salt:318921,density:quality(8.15,7.45,7.2),
       inner:quality(11.25,8.65,6.4),outer:quality(18.5,14.75,11.3),
       scale:quality(1.,1.09,1.18),
-      order:2,focus:quality(5.75,3.55,0),fullDetail:quality(4.62,undefined,undefined),
+      order:2,focus:quality(7.58,3.55,0),fullDetail:quality(6.72,undefined,undefined),
       detail:low?null:archRibbon(true)},archRibbon());
     layer({kind:'LEAF',label:'dock and plantain',size:quality(4,4,4),max:quality(9,8,7),salt:46416,
       density:quality(9.7,7.2,5.2),inner:quality(6.6,5.0,3.8),outer:quality(11,9,6.6),

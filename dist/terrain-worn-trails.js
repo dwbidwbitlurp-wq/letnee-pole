@@ -510,6 +510,43 @@
     W[p]=moisture(x,z);
     B[p]=worn(x,z);
   }
+  // Procedural wear used to make metre-scale holes even in completely open
+  // pasture. It gates both rooted grass and the rasterized soil paint, so
+  // repair it on the shared, world-fixed grid rather than hiding it with
+  // a tint or filling it with camera-following geometry. Light wear stays.
+  function mendOpenSward() {
+    // At 2 m resolution the samples supporting a tread can lie beside it.
+    // Preserve all four surrounding corners, not merely the exact centre.
+    const trails=treadKnots.map(treadSpline);
+    const treadGuard=3.70,guard=treadGuard*treadGuard;
+    for(let j=1;j<nz-1;j++){
+      const z=z0+j*STEP;
+      if(z<=-419||z>=143)continue;
+      const apron=smooth(-419,-396,z)*(1.-smooth(117,143,z));
+      for(let i=1;i<nx-1;i++){
+        const p=j*nx+i, x=x0+i*STEP, scar=B[p];
+        if(scar<=.235||F[p]>=.36||abs(x)>=256)continue;
+        if(x>pathBounds.x-treadGuard&&x<pathBounds.xEnd+treadGuard&&
+           z>pathBounds.z-treadGuard&&z<pathBounds.zEnd+treadGuard&&
+           trails.some(route=>route.some(([a,b])=>(x-a)**2+(z-b)**2<guard)))continue;
+        if(z>streamEnd-4&&z<streamStart+4&&x>-121&&x<-75){
+          const row=streamRows(max(streamEnd,min(streamStart,z)));
+          // Include the corner supports of the gravel band and steep lip.
+          if(abs(x-streamPick(row,0))<2.64+streamPick(row,1)*1.80)continue;
+        }
+        const dx=(H[p+1]-H[p-1])/(2*STEP), dz=(H[p+nx]-H[p-nx])/(2*STEP);
+        const rock=smooth(.68,.92,Math.sqrt(dx*dx+dz*dz));
+        // A cell touching the deep woods still contributes to the same
+        // sampled woodland triangle from the pasture side of its boundary.
+        const crown=max(F[p-1],F[p+1],F[p-nx-1],F[p-nx],F[p-nx+1],F[p+nx-1],F[p+nx],F[p+nx+1]);
+        const meadow=(1.-smooth(.054,.36,F[p]))*(1.-smooth(.38,.70,crown));
+        const recovery=.95*apron*(1.-smooth(224,256,abs(x)))*meadow*(1.-rock)
+                      *smooth(.235,.56,scar);
+        B[p]=lerp(scar,.130+.040*(1.-W[p]),recovery);
+      }
+    }
+  }
+  mendOpenSward();
   function sample(field,x,z) {
     const a=(x-x0)/STEP,b=(z-z0)/STEP;
     const i=a|0,j=b|0;

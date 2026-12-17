@@ -613,6 +613,30 @@
     positions.push(0,1,0);collapse.push(0,1,0);indices.push(last-2,last-1,last);
     return fine?{positions,indices,collapse}:{positions,indices};
   }
+  // Pins sit on the same curved, wind-driven scaffold as a flag leaf.
+  // Outlines and gaps are geometric: no alpha sheet or camera-facing card.
+  function trailFrond() {
+    const positions=[],indices=[];
+    const put=(x,y)=>{const i=positions.length/3;positions.push(x,y,1);return i;};
+    const pairs=8;
+    for(let i=0;i<=pairs;i++) {
+      const t=i/pairs, w=.026-.022*t;
+      put(-w,t);put(w,t);
+      if(i) {
+        const a=i*2-2;
+        indices.push(a,a+1,a+2,a+1,a+3,a+2);
+      }
+    }
+    for(let j=0;j<pairs;j++)for(const side of [-1,1]) {
+      const t=.12+.098*j, span=Math.sin(Math.PI*t)*(.93-.25*t), tip=.083+.041*span;
+      const a=put(side*.008,t-.015), b=put(side*.28*span,t-.034);
+      const c=put(side*.17*span,t+.066), d=put(side*.69*span,t+.012);
+      const e=put(side*.61*span,t+.079), f=put(side*span,t+tip);
+      indices.push(a,b,c,b,d,c,c,d,e,d,f,e);
+    }
+    return {positions,indices};
+  }
+
   function undergrass() {
     return {positions:[-1,0,.68,1,0,.68,-1,.56,.78,1,.56,.78,0,1,0],
             indices:[0,1,2,2,1,3,2,3,4]};
@@ -976,7 +1000,15 @@
     return {map,update};
   }
 
-  const vertexSource = /* glsl */ `
+  const detailDistance = /* glsl */ `
+#ifdef EXTENDED_GRASS_DETAIL
+  #define DETAIL_DISTANCE(d) ((d)*.5)
+#else
+  #define DETAIL_DISTANCE(d) (d)
+#endif
+`;
+
+  const vertexSource = /* glsl */ `${detailDistance}
 #include <common>
 #include <packing>
 #include <shadowmap_pars_vertex>
@@ -1068,6 +1100,20 @@ void main() {
     // resolve over it. Only soften the cutout edges nearby; do not lower
     // the stand or remove it when the eye passes over its world position.
     vStandHandoff=mix(.84,1.,smoothstep(uRange.z,uRange.w,distanceJitter));
+    // Only the new shaded floor mats yield to actual sedge ribbons at
+    // arm's reach. Existing grass panels still have their fixed underlay.
+    if(aSite.z<0.) {
+      float underlay=smoothstep(.52,3.8,distanceJitter);
+      vStandHandoff*=underlay;
+      // Do not lower existing blades while approaching them. The mat
+      // keeps its dimensions until fully covered by the alpha handoff.
+      if(underlay<.004)gate=0.;
+    } else if(aSite.z>=16.) {
+      // Ordinary pre-existing woodland cards preserve their shape and
+      // rooted coverage, but lose only their darkest cutout margins near
+      // the eye where the finer understory now carries the foliage.
+      vStandHandoff*=mix(.72,1.,smoothstep(.72,4.35,distanceJitter));
+    }
   #elif defined(SWARD)
     gate*=smoothstep(uRange.z,uRange.w,distanceJitter);
   #endif
@@ -1149,7 +1195,7 @@ void main() {
       tangent+=dir*(.10+.18*aSite.z)*(1.-2.*t);
       // A trodden stem lies sideways. Its lighting normal follows the
       // flattened curve, not the former position of the standing leaf.
-      float resolved=1.-smoothstep(1.05,3.55,d);
+      float resolved=1.-smoothstep(1.05,3.55,DETAIL_DISTANCE(d));
       float flatten=press.r*resolved;
       tangent=tangent*(1.-.56*flatten)+pressed*(.32+.98*t)*resolved;
       rise=(rise+resolved*(.085*bend*(1.-2.*t)-.032*aSite.z))*(1.-.83*flatten);
@@ -1370,7 +1416,7 @@ void main() {
       float crest=(1.-abs(samplePoint.x))*(fract(13.612*phase)-.38)*.33;
       pos.y+=t*h*((phase-.5)*.51*samplePoint.x+crest)*gate;
     #endif
-    float value=aSite.z;
+    float value=aSite.z<0.?-1.-aSite.z:mod(aSite.z,16.);
     vec2 panel=vec2(mod(value,4.),3.-floor(value*.25));
     vUV=(panel+vec2(sideFactor+.5,t)*.986+.007)*.25;
     col*=.979+.054*gust+.021*ripple;
@@ -1457,7 +1503,7 @@ void main() {
         // Once the individual husks are fraction-of-a-pixel highlights,
         // trade their brightness for coverage. A breeze then moves an ear
         // rather than blinking a handful of bright sub-pixel grains.
-        float fine=smoothstep(2.12,10.,d);
+        float fine=smoothstep(2.12,10.,DETAIL_DISTANCE(d));
         offset.xz=axis*radial+right*lateral*(1.+.87*fine);
         offset.y=rise;
         col*=.83+.18*node+rim;
@@ -1593,7 +1639,7 @@ void main() {
   #include <logdepthbuf_vertex>
 }`;
 
-  const fragmentSource = /* glsl */ `
+  const fragmentSource = /* glsl */ `${detailDistance}
 #include <common>
 #include <logdepthbuf_pars_fragment>
 varying vec3 vColour;
@@ -1632,13 +1678,13 @@ void main() {
     #ifdef DISTANT_STEMS
       vec4 s=texture2D(uLeaves,vUV,.32);
     #else
-      vec4 s=texture2D(uLeaves,vUV,.04+.24*smoothstep(9.,24.,vDistance));
+      vec4 s=texture2D(uLeaves,vUV,.04+.24*smoothstep(9.,24.,DETAIL_DISTANCE(vDistance)));
     #endif
     #ifdef SOFT_COVERAGE
       #ifndef DISTANT_STEMS
         float erosion=.50*(1.-vStandHandoff);
         if(s.a<.056+erosion) discard;
-        covered=smoothstep(.065+erosion,max(.82,.09+erosion),s.a);
+        covered=smoothstep(.065+erosion,max(.82,.09+erosion),s.a)*smoothstep(.050,.43,vStandHandoff);
       #else
         if(s.a<.056) discard;
         covered=smoothstep(.065,.82,s.a);
@@ -1646,7 +1692,7 @@ void main() {
     #else
       float cutoff=mix(.43,.29,smoothstep(3.,49.,vDistance));
       #ifndef DISTANT_STEMS
-        cutoff+=.38*(1.-vStandHandoff);
+        cutoff+=.38*(1.-vStandHandoff)+1.-smoothstep(.050,.43,vStandHandoff);
       #endif
       if(s.a<cutoff) discard;
     #endif
@@ -1656,7 +1702,11 @@ void main() {
       // replace its missing basal shade inside the overlapping tuft bed.
       // No new shadow lookup, and no dark band at the far handover.
       float base=1.-smoothstep(.07,.89,fract(vUV.y*4.));
-      float handoff=smoothstep(5.5,11.8,vDistance)*(1.-smoothstep(20.,32.,vDistance));
+      #ifdef EXTENDED_GRASS_DETAIL
+        float handoff=smoothstep(5.5,11.8,DETAIL_DISTANCE(vDistance))*(1.-smoothstep(28.,43.,vDistance));
+      #else
+        float handoff=smoothstep(5.5,11.8,vDistance)*(1.-smoothstep(20.,32.,vDistance));
+      #endif
       c-=vec3(.034,.028,.030)*handoff*(.62+.38*base);
     #endif
     float distanceLift=smoothstep(14.,55.,vDistance);
@@ -1705,18 +1755,18 @@ void main() {
     // the same side of every leaf. No new texture read or geometry.
     fold+=vFoldLight*clamp(3.2*vUV.x,-1.,1.);
     c*=fold;
-    if(vDistance<3.) {
+    if(DETAIL_DISTANCE(vDistance)<3.) {
       float amber=smoothstep(.71,.96,vHabit.x)*smoothstep(.65,.97,vUV.y);
       // Fade the tinge of a dry tip before skipping its fine detail.
-      c+=vec3(.093,.042,.016)*amber*(1.-smoothstep(1.68,3.,vDistance));
+      c+=vec3(.093,.042,.016)*amber*(1.-smoothstep(1.68,3.,DETAIL_DISTANCE(vDistance)));
     }
   #elif defined(SPIKE)
-    if(vUV.y>1.5 && vDistance<6.2) {
+    if(vUV.y>1.5 && DETAIL_DISTANCE(vDistance)<6.2) {
       // Slight terraces of glumes in grazing light, not a speckle texture.
       float glumes=.72*sin((vUV.y-2.)*64.+3.7*vUV.x)+.28*sin((vUV.y-2.)*113.-8.1*vUV.x);
-      c*=1.+.069*glumes*(1.-smoothstep(2.6,6.2,vDistance));
+      c*=1.+.069*glumes*(1.-smoothstep(2.6,6.2,DETAIL_DISTANCE(vDistance)));
     } else if(vUV.y>=0. && vUV.y<=1.) {
-      c+=vec3(.029,.031,.011)*(1.-smoothstep(.0,.13,abs(vUV.x)))*(1.-smoothstep(3.,7.,vDistance));
+      c+=vec3(.029,.031,.011)*(1.-smoothstep(.0,.13,abs(vUV.x)))*(1.-smoothstep(3.,7.,DETAIL_DISTANCE(vDistance)));
     }
   #elif defined(BLOOM)
     if(vDistance<5.2&&vUV.y>1.015) {
@@ -1724,13 +1774,28 @@ void main() {
       float ridges=sin(21.*vUV.x+17.*vUV.y)*sin(20.*vUV.y-4.*vUV.x);
       float detail=1.-smoothstep(1.5,5.2,vDistance);
       c*=1.+.053*detail*ridges;
+      if(vDistance<3.6) {
+        // Paired dark fold and lit shoulder on the existing corolla.
+        // Taper both at the rim and into the center; no silhouette, opacity
+        // or pigment change, and the distant flower keeps its old shading.
+        float petal=clamp((vUV.y-1.)/.75,0.,1.);
+        float sweep=14.5*vUV.x+4.4*petal*petal+.44*sin(9.7*petal+3.1*vUV.x);
+        float fold=smoothstep(.48,.965,cos(sweep));
+        float lip=smoothstep(.48,.965,cos(sweep-.69));
+        float surface=smoothstep(.06,.24,petal)*(1.-.56*smoothstep(.68,.99,petal));
+        float fibre=sin(38.*vUV.x+31.*petal)*sin(39.*petal-12.*vUV.x);
+        float relief=(1.-smoothstep(.87,3.6,vDistance))*surface
+                     *(.090*(lip-fold)+.012*fibre*(1.-smoothstep(.72,1.8,vDistance)));
+        float room=1./max(.01,max(c.r,max(c.g,c.b)))-1.;
+        c*=1.+min(relief,max(0.,room));
+      }
     }
   #endif
   #if defined(LEAF) || defined(BLADE) || defined(CLOVER) || defined(THATCH) || defined(FORB)
-    if(vDistance<5.4) {
+    if(DETAIL_DISTANCE(vDistance)<5.4) {
       vec2 local=vec2(.27*vUV.x,.92*vUV.y)+vHabit;
       vec3 tissue=texture2D(uCuticle,local).rgb;
-      float detail=1.-smoothstep(1.0,5.4,vDistance);
+      float detail=1.-smoothstep(1.0,5.4,DETAIL_DISTANCE(vDistance));
       #if defined(LEAF) || defined(FORB)
         float structure=.16*(tissue.r-.5)+.64*(tissue.g-.5);
       #else
@@ -2038,7 +2103,32 @@ void main() {
 
   // Interleaved GPU records are kept in a bounded patch pool. At a tile
   // boundary only entering strips are rewritten, with stable integer seeds.
-  function makeLayer(T, group, terrain, setup, shared, stream, config, model) {
+  // A small trunk-footprint index, built once with the scene. Clear litter
+  // collars are intentional, not failed shade planting, and must stay open
+  // even where several crown shadows overlap.
+  function woodlandFloor(terrain,ctx) {
+    const bins=new Map(),cell=4;
+    for(const tree of (ctx.trees?.trees||world.MeadowTreePositions||[])){
+      const {x,z,trunk}=tree;
+      if(x< -295||x>295||z< -454||z>168||!(trunk>0.))continue;
+      const r=Math.min(1.46,.325+1.12*trunk);
+      const key=Math.floor(x/cell)+1024*Math.floor(z/cell);
+      let b=bins.get(key);if(!b)bins.set(key,b=[]);
+      b.push([x,z,r*r]);
+    }
+    const intact=(x,z)=>{
+      if((terrain.pathVerge?.(x,z)??0)>.034||(terrain.pathCore?.(x,z)??0)>.026)return true;
+      for(let j=Math.floor((z-1.46)/cell);j<=Math.floor((z+1.46)/cell);j++)
+        for(let i=Math.floor((x-1.46)/cell);i<=Math.floor((x+1.46)/cell);i++){
+          const b=bins.get(i+1024*j);if(!b)continue;
+          for(const [a,c,r2] of b)if((x-a)**2+(z-c)**2<r2)return true;
+        }
+      return false;
+    };
+    return intact;
+  }
+
+  function makeLayer(T, group, terrain, setup, shared, stream, config, model, protectedFloor) {
     const {kind,size:tile,density,inner,outer,salt,max,scale=1,start=0,end=0,batch=1}=config;
     const size=tile*batch;
     const scattered=Math.ceil(tile*tile*density);
@@ -2053,13 +2143,14 @@ void main() {
     // Keep established plants exactly where they are. Search for empty
     // pockets in just the two supporting layers, *after* normal seeding.
     // These are occupancy bins in a world tile, never in the player's view.
-    const fillSide=(config.lowWeave||kind==='ARCH') ? Math.max(2,Math.round(tile*Math.sqrt(density/2.35))) : 0;
+    const fillSide=!config.trailVerge&&(config.lowWeave||kind==='ARCH') ? Math.max(2,Math.round(tile*Math.sqrt(density/2.35))) : 0;
     const seated=fillSide ? new Uint8Array(fillSide*fillSide) : null;
     const woodSide=config.woodFill ? Math.max(2,Math.round(tile/config.woodFill)) : 0;
     const woodSeats=woodSide?new Uint8Array(woodSide*woodSide):null;
     const forest=terrain.forest||(woodSide?((x,z)=>+terrain.isForest(x,z)):null);
     const woodScale=woodSide/tile;
     const defines={[kind]:1};
+    if(config.extendedDetail) defines.EXTENDED_GRASS_DETAIL=1;
     // Older WebGL 1 cards sometimes have four vertex samplers but many
     // fragment samplers. A plant has one root coordinate at every vertex,
     // so the slow cloud sample can move stages without moving its shadow.
@@ -2077,7 +2168,7 @@ void main() {
     if(config.detail) {
       if(kind==='EAR')defines.CULM_MORPH=1;
       else defines.RIBBON_MORPH=1;
-      const tail=kind==='EAR'?.45:.21;
+      const tail=config.focusTail??(kind==='EAR'?.45:.21);
       // The late vertex morph ends while the nearer tile still uses the
       // fine topology, so changing the tile mesh cannot pop the silhouette.
       uniforms.uFocus={value:new T.Vector2(config.fullDetail??config.focus*.42,config.focus-tail)};
@@ -2248,7 +2339,7 @@ void main() {
       data.addUpdateRange(first<<4,(active-first)<<4);
       data.needsUpdate=true;
     }
-    const cast=(kind==='BLADE' && !config.lowWeave)||kind==='LEAF';
+    const cast=!config.trailVerge&&!config.creekFaces&&((kind==='BLADE' && !config.lowWeave)||kind==='LEAF');
     const sun=shared.uSun.value;
     const projectX=-sun.x/sun.y,projectZ=-sun.z/sun.y;
     // The logical area and its stable seed stay small. A few contiguous
@@ -2384,26 +2475,51 @@ void main() {
       cell.tx=tx; cell.tz=tz;
       const x0=tx*size,z0=tz*size;
       const buffer=cell.data.array;
-      const height=terrain.height, path=terrain.pathBounds;
+      const height=terrain.height, path=terrain.pathBounds, faceBounds=terrain.creekFaceBounds;
       let ptr=0,lo=Infinity,hi=-Infinity,peak=0;
-      let treadTile=false, suppressed=0;
+      let treadTile=false, faceTile=false, suppressed=0;
       function emit(x,y,z,h,c,s,width,lean,r,g,b,phase,shade,light,u,v) {
-        if(treadTile) {
-          const tread=terrain.pathCore(x,z);
-          if(tread>.055) {
-            // Suppress emitted stems, not candidate RNG draws. Moving
-            // the mask therefore never reshuffles the extant plants.
-            const blades=kind==='BLADE'||kind==='ARCH'||kind==='SWARD';
+        if(kind==='SWARD'&&faceTile) {
+          const face=terrain.creekFace;
+          const radius=.68*width+.075;
+          const across=Math.max(face(x,z),.87*face(x-c*radius,z-s*radius),
+                               .87*face(x+s*radius,z-c*radius));
+          // Replace the plane's footprint, not just its seed, on the steep
+          // cut. Fixed per-root thinning leaves a long, stable overlap.
+          const cut=config.texture?cubic(.16,.83,across):cubic(.062,.66,across);
+          if(cut>0. && hash(x*17093|0,z*15289|0,9157)*2.3283064365386963e-10<cut) {
+            suppressed+=16;return;
+          }
+        }
+        if(treadTile && !config.trailVerge) {
+          const tread=terrain.pathCore(x,z), shoulder=terrain.pathVerge?.(x,z)??tread;
+          if(kind==='SWARD') {
+            // Do not exchange a real plant for cardboard at the threshold.
+            // Test the footprint too: the outer panels are wider than roots.
+            const extent=.78*width+.10, verge=terrain.pathVerge;
+            if(shoulder>.031 || verge&&(
+                verge(x+c*extent,z+s*extent)>.074||verge(x-c*extent,z-s*extent)>.074||
+                verge(x-s*extent,z+c*extent)>.074||verge(x+s*extent,z-c*extent)>.074)) {
+              suppressed+=16;return;
+            }
+          } else if(tread>.04||shoulder>.10) {
+            // Suppress emitted stems, not candidate RNG draws. Moving the
+            // mask therefore never reshuffles the extant plants.
+            const blades=kind==='BLADE'||kind==='ARCH';
             const flattened=kind==='THATCH';
             const pin=hash(x*10493|0,z*12573|0,8753)*2.3283064365386963e-10;
-            const crush=cubic(.075,.69,tread);
-            const cut=blades?cubic(.14,.66,tread):
-                     flattened?.89*cubic(.22,.91,tread):cubic(.075,.44,tread);
+            const margin=cubic(.17,.91,shoulder);
+            const crush=cubic(.033,.69,tread);
+            const cut=blades?cubic(.12,.70,tread):
+                     flattened?.88*cubic(.24,.91,tread):cubic(.062,.47,tread);
             if(pin<cut){suppressed+=16;return;}
             if(blades || kind==='CLOVER') {
-              h*=1.-.84*crush;
-              width*=1.-.35*crush;
-              if(kind==='BLADE'||kind==='ARCH')lean=Math.min(1.34,lean+.31*crush);
+              h*=(1.-.86*crush)*(1.-(.31+.21*pin)*margin);
+              width*=1.-.36*crush;
+              if(blades)lean=Math.min(1.34,lean+.27*crush+.13*margin);
+            } else if(!flattened) {
+              h*=1.-.45*margin;
+              width*=1.-.32*margin;
             }
           }
         }
@@ -2419,8 +2535,96 @@ void main() {
       // Batching groups immutable, world-seeded blocks without replanting them.
       for(let iz=tz*batch;iz<(tz+1)*batch;iz++) for(let ix=tx*batch;ix<(tx+1)*batch;ix++) {
         const bx=ix*tile,bz=iz*tile;
-        treadTile=!!path&&bx+tile+.4>path.x&&bx-.4<path.xEnd&&bz+tile+.4>path.z&&bz-.4<path.zEnd;
+        const trim=kind==='SWARD'?1.22:.42;
+        treadTile=!!path&&bx+tile+trim>path.x&&bx-trim<path.xEnd&&bz+tile+trim>path.z&&bz-trim<path.zEnd;
         const normalRng=random(hash(ix,iz,salt));
+        faceTile=!!faceBounds&&bx+tile+1.12>faceBounds.x&&bx-1.12<faceBounds.xEnd&&
+                               bz+tile+1.12>faceBounds.z&&bz-1.12<faceBounds.zEnd;
+        if(config.creekFaces) {
+          if(!faceTile||!terrain.creekFacePatch(bx,bz,tile))continue;
+          const rng=normalRng, local=setup(bx,bz,tile,false,true,false,true);
+          for(let i=0;i<count;i++){
+            const x=bx+tile*rng(), z=bz+tile*rng(), face=terrain.creekFace(x,z);
+            if(face<.045||terrain.streamBed(x,z,.28))continue;
+            const knot=noise(.79*x+.46*z,.66*z-.39*x,684289);
+            const nap=noise(1.38*x-.37*z,1.98*z+.28*x,224767);
+            const q=local(x,z);
+            // Fill sun and shade alike. Canopy changes the growth and leaf
+            // colours, not whether the whole slope gets a planted surface.
+            const mineral=cubic(.43,.88,q.bare);
+            const coverage=cubic(.037,.63,face)*(.62+.37*knot)*(1.-.54*mineral);
+            if(rng()>coverage)continue;
+            const spread=.074+.073*nap, heading=q.heading+2.84*(rng()-.5);
+            const gain=(.70+.54*rng())*(.87+.22*q.bladeHeight);
+            const length=(.238+.274*knot+.095*rng())*(1.-.21*q.occlusion)*gain;
+            const count=3+Math.floor((max-2)*rng());
+            for(let j=0;j<count;j++){
+              const az=heading+2.39996323*j+(rng()-.5)*.81;
+              const c=Math.cos(az),s=Math.sin(az);
+              const offset=spread*(.14+.86*rng()),px=x+c*offset,pz=z+s*offset;
+              if(terrain.streamBed(px,pz,.28)||terrain.creekFace(px,pz)<.023) continue;
+              const loose=rng(), taller=.60+.54*loose+.15*rng();
+              const h=Math.min(.76,length*taller);
+              const w=(.0068+.0128*rng())*(.86+.25*q.bladeWidth);
+              const lean=.34+.68*rng()+.19*q.laid;
+              // Same meadow pigment, allowing the warm young mids and
+              // olive shade to interweave instead of baking lime patches.
+              const dry=clamp(.24*q.dry+.27*rng()-.11)+(loose<.047?.23:0.);
+              const fresh=q.fresh*(1.-.62*dry);
+              const tone=.62+.58*rng(), sun=q.bladeSun*(1.-.52*dry);
+              const r=(.264+.299*dry+.054*sun+.069*fresh)*tone;
+              const g=(.383+.133*dry+.083*sun+.131*fresh)*tone;
+              const b=(.091+.184*dry+.013*sun-.046*fresh)*tone;
+              emit(px,height(px,pz)-.013,pz,h,c,s,w,lean,r,g,b,rng(),q.occlusion,q.light,
+                   .69*q.laid+.31*rng(),rng());
+            }
+          }
+          continue;
+        }
+        if(config.trailVerge) {
+          if(!treadTile||!terrain.pathPatch(bx,bz,tile))continue;
+          const fern=config.trailVerge==='fern', rng=normalRng;
+          const local=setup(bx,bz,tile,false,true,false,true);
+          for(let i=0;i<count;i++) {
+            const x=bx+tile*rng(), z=bz+tile*rng();
+            const shoulder=terrain.pathVerge(x,z), tread=terrain.pathCore(x,z);
+            if(shoulder<.046||tread>.84||(fern&&(tread>.27||shoulder<.24)))continue;
+            const fleck=noise(1.61*x+.37*z,1.27*z-.25*x,31);
+            const clusters=noise(.76*x-.32*z,.84*z+.31*x,873);
+            // Low, irregular fans in gaps between toes and out along the
+            // litter margin. A few old fern crowns thread through them.
+            const habit=cubic(.028,.29,shoulder)*(1.-cubic(.24,.88,tread));
+            const chance=fern?(habit*.28*cubic(.20,.78,clusters)):
+                   habit*(.18+.65*cubic(.19,.83,.57*clusters+.43*fleck));
+            if(rng()>chance)continue;
+            const q=local(x,z);
+            const heading=rng()*TAU;
+            const youthful=(1.-cubic(.20,.77,tread))*(.48+.52*cubic(.19,.77,clusters));
+            const tuft=fern ? .20+.34*youthful : (.051+.238*youthful)*(.68+.55*rng());
+            const spread=fern?.058:.087;
+            const shoots=(fern?3:2)+Math.floor(rng()*(max-(fern?2:1)));
+            for(let j=0;j<shoots;j++){
+              const az=heading+2.39996323*j+(rng()-.5)*.51;
+              const c=Math.cos(az),s=Math.sin(az);
+              const offset=spread*rng(),px=x+c*offset,pz=z+s*offset;
+              const work=terrain.pathCore(px,pz);
+              if(work>=.855||(fern&&work>.30))continue;
+              const factor=(1.-(fern?.20:.78)*cubic(.29,.855,work));
+              const reached=tuft*(.53+.67*rng())*factor;
+              // A fan anchored at the verge can reach back into an old
+              // footprint, but any shoot rooted there is genuinely short.
+              const h=fern?reached:Math.min(reached,.042+.258*(1.-cubic(.16,.78,work)));
+              const w=fern?(.139+.143*rng())*(.62+.38*youthful):
+                      (.0066+.0155*rng())*(.65+.35*youthful);
+              const lean=fern?1.07+.38*rng():.58+.59*rng()+.17*tread;
+              const tone=.65+.59*rng(), old=cubic(.42,.81,tread)*.53+(rng()<.22?.29:0.);
+              emit(px,height(px,pz)-(fern?.013:.011),pz,h,c,s,w,lean,
+                   tone*((fern?.225:.277)+.210*old),tone*((fern?.38:.423)+.051*old),
+                   tone*((fern?.096:.098)+.119*old),rng(),q.occlusion,q.light,.28+.60*rng(),rng());
+            }
+          }
+          continue;
+        }
         // Only woodland tiles need the second pass. Sample interior and
         // corners so the edges of a clearing join up across tile boundaries.
         const woods=woodSeats&&(forest(bx+.5*tile,bz+.5*tile)>.27||
@@ -2435,10 +2639,14 @@ void main() {
         const frontCount=extraFront&&bx+tile> -39&&bx< -29&&bz+tile> -87&&bz< -76?extraFront:0;
         if(seated)seated.fill(0);
         const regular=count+frontCount, usual=regular+(seated?seated.length:0);
-        const attempts=usual+(woods?woodSeats.length:0),tileEnd=ptr+suppressed+count*max*16;
+        const naturalPass=usual+(woods?woodSeats.length:0);
+        const shaded=woods&&protectedFloor;
+        const shadeRng=shaded?random(hash(ix,iz,salt^0x46d5f30)):null;
+        const attempts=naturalPass+(shaded?woodSeats.length:0),tileEnd=ptr+suppressed+count*max*16;
         for(let i=0;i<attempts;i++) {
-          const woodSlot=i-usual,infill=woodSlot>=0;
-          const rng=infill?woodRng:normalRng,slot=infill?-1:i-regular;
+          const deep=i>=naturalPass;
+          const woodSlot=i-(deep?naturalPass:usual),infill=woodSlot>=0;
+          const rng=deep?shadeRng:infill?woodRng:normalRng,slot=infill?-1:i-regular;
           if(infill?(woodSeats[woodSlot]>=2||ptr+suppressed+max*16>tileEnd):
                    (slot>=0&&(seated[slot]||ptr+suppressed+max*16>tileEnd)))continue;
           // A separate seed supplements thin woodland pockets without
@@ -2460,6 +2668,54 @@ void main() {
           if(kind==='BLOOM'&&i>=count&&front<.24)continue;
           const q=sample(x,z);
           const woodIndex=woods?((x-bx)*woodScale|0)+woodSide*((z-bz)*woodScale|0):-1;
+          if(deep){
+            // A second, independent seed only occupies genuinely thin and
+            // dark woodland cells. Existing dapple, flowers and blades stay
+            // exactly where they were; the new species tolerates shade.
+            if(q.wood<.32||q.occlusion<.49||protectedFloor(x,z))continue;
+            if(x>-121&&x< -73&&terrain.streamAt) {
+              const water=terrain.streamAt(z);
+              if(water?.gate>.12&&Math.abs(x-water.x)<water.half+5.25)continue;
+            }
+            const rock=Math.hypot(height(x+.55,z)-height(x-.55,z),
+                                  height(x,z+.55)-height(x,z-.55))/1.1;
+            const moisture=.60+.40*cubic(.17,.56,q.moist);
+            const wear=cubic(.12,.62,q.bare),dark=cubic(.48,.82,q.occlusion);
+            const drift=.50+.50*cubic(.23,.77,noise(.61*x+.14*z,.54*z-.17*x,819731));
+            const habitat=cubic(.30,.75,q.wood)*dark*moisture*drift*(1.-cubic(.73,1.04,rock));
+            const weave=!!config.lowWeave;
+            const chance=habitat*(weave?.56+.77*wear:.38+.86*wear);
+            if(rng()>chance)continue;
+            const shadeHeading=q.heading+(rng()-.5)*2.1;
+            if(weave){
+              const n=4+Math.floor(rng()*(max-3)),tuft=(.080+.120*rng())*(.90+.30*moisture);
+              const fan=.89+.44*rng();
+              for(let j=0;j<n;j++){
+                const a=shadeHeading+(j-.5*n)*.81+.45*rng();
+                const c=Math.cos(a),s=Math.sin(a),reach=.022+.075*rng();
+                const px=x+c*reach,pz=z+s*reach;
+                if(protectedFloor(px,pz)||terrain.streamBed?.(px,pz,.30))continue;
+                const brown=rng()<.20, tone=fan*(.68+.54*rng());
+                const h=tuft*(.71+.52*rng()),w=.010+.017*rng();
+                emit(px,height(px,pz)-.01,pz,h,c,s,w,.42+.76*rng(),
+                    (brown?.302:.232)*tone,(brown?.376:.454)*tone,(brown?.113:.099)*tone,
+                    rng(),q.occlusion,q.light,q.laid,rng());
+              }
+            }else{
+              // Low, irregular mossy grass mats overlap the individual
+              // curled tips farther out; use non-flowering atlas panels.
+              const a=shadeHeading,c=Math.cos(a),s=Math.sin(a);
+              const width=.33+.24*rng();
+              if(protectedFloor(x+.33*c*width,z+.33*s*width)||
+                 protectedFloor(x-.33*c*width,z-.33*s*width))continue;
+              const y=height(x,z),h=.095+.082*rng();
+              const slope=height(x+c*width*.5,z+s*width*.5)-height(x-c*width*.5,z-s*width*.5);
+              const tone=.61+.25*rng();
+              emit(x,y-.025,z,h,c,s,width,slope,tone,tone*.98,q.laid,rng(),
+                   q.occlusion,.31+.69*q.light,-1-((rng()*7)|0),q.heading+(rng()-.5)*1.32);
+            }
+            continue;
+          }
           if(infill) {
             // Short sedge/fescue follows light and moisture: unbroken crown
             // shade, trodden paths and the stony brook retain exposed earth.
@@ -2691,9 +2947,12 @@ void main() {
             const panel=config.texture ? (flowerCard?crownPanel:Math.floor(pick*12))
                                        : Math.floor(pick*16);
             const fresh=q.fresh*(distant?.31:1.);
+            // Flag only former woodland panels: the atlas cell remains the
+            // same. Never alter the cheerful meadow or the dressed tread.
+            const woodCard=protectedFloor&&q.wood>.51&&q.occlusion>.59&&!protectedFloor(x,z);
             emit(x,height(x,z)-.026,z,h,c,s,w,slope,tone*(.92+.19*q.dry+.65*bright+.192*fresh),
                  tone*(1.+bright+.419*fresh),q.laid,rng(),q.occlusion,
-                 .22+.78*q.light,panel,q.heading+(rng()-.5)*1.32);
+                 .22+.78*q.light,panel+(woodCard?16:0),q.heading+(rng()-.5)*1.32);
             if(occupancy)occupancy[Math.floor((x-bx)*binScale)+fillBins*Math.floor((z-bz)*binScale)]++;
           } else {
             const flower=kind==='BLOOM';
@@ -2777,7 +3036,7 @@ void main() {
         }
       }
     }
-    const pad=Math.min(1.76,Math.max(1.04,size*.32));
+    const pad=Math.min(1.76,Math.max(config.prewarm??1.04,size*.32));
     const visibleRadius=outer*(kind==='SWARD'?1.119:1.065)+.245;
     const radius=visibleRadius+pad;
     // The test uses conservative bounds for the whole animating stand,
@@ -2844,7 +3103,9 @@ void main() {
       const c=Math.floor((z-radius)/size),d=Math.floor((z+radius)/size);
       for(let j=c;j<=d;j++) for(let i=a;i<=b;i++) {
         const key=i+65536*j;
-        if(cells.has(key) || !near(i,j,x,z)) continue;
+        if(cells.has(key) || !near(i,j,x,z) ||
+            (config.trailVerge&&!terrain.pathPatch(i*size,j*size,size)) ||
+            (config.creekFaces&&!terrain.creekFacePatch(i*size,j*size,size))) continue;
         const cell=spare.pop()||createCell();
         stream.stage(cell,i,j,size,visibleRadius,fill);
         cells.set(key,cell);
@@ -2859,7 +3120,7 @@ void main() {
       }
       cells.clear(); spare.length=0; material.dispose();
     }
-    return {move,dispose,cull,kind:config.lowWeave?'YOUNG':kind,cells};
+    return {move,dispose,cull,kind:config.trailVerge||config.creekFaces?'RESERVE':config.lowWeave?'YOUNG':kind,cells};
   }
 
   function build(ctx) {
@@ -2884,7 +3145,7 @@ void main() {
     }
     const fibres=cuticle(T);
     const grade=groundGrade(T,terrain);
-    const setup=createSite(terrain,ctx);
+    const setup=createSite(terrain,ctx),keepForestFloor=woodlandFloor(terrain,ctx);
     const sky=world.MeadowSky;
     const clouds=sky&&typeof sky.getCloudPattern==='function'?sky.getCloudPattern(T):null;
     const light=ctx.sunDirection||new T.Vector3(-.44,.69,-.57).normalize();
@@ -2905,10 +3166,17 @@ void main() {
     const budget=ctx.grassBudget||{};
     const setting=(name,a,b,fallback)=>Number.isFinite(budget[name])?
         Math.min(b,Math.max(a,budget[name])):fallback;
-    const stream=makeStream(setting('streamMs',.15,8,low?.77:1.04));
+    const high=!low&&!mid;
+    const stream=makeStream(setting('streamMs',.15,8,low?.77:high?1.46:1.04));
     function layer(options,model) {
       options.coverage=coverage;
-      options.packed=budget.packed!==false && (options.kind!=='BLADE'||!!options.lowWeave);
+      options.extendedDetail=high&&(options.kind==='BLADE'||options.kind==='THATCH'||
+          options.kind==='EAR'||options.kind==='SPIKE'||(options.kind==='SWARD'&&!options.texture));
+      // Large High rings gain a little prewarm headroom at sprint speed.
+      // Keep the 2.5 m seed patches and their direct buffers; grouping the
+      // dense fescues would invalidate more draw data on each turn.
+      if(high&&options.kind==='BLADE')options.prewarm=1.48;
+      options.packed=budget.packed!==false && (options.kind!=='BLADE'||!!options.lowWeave||!!options.trailVerge||!!options.creekFaces);
       options.fragmentWeather=ctx.renderer?.capabilities?.maxVertexTextures<5
                            && options.kind!=='SWARD' && options.kind!=='THATCH';
       if(options.compact===undefined && options.kind!=='SWARD')
@@ -2922,22 +3190,28 @@ void main() {
         reach=setting('nearScale',.85,1.2,1);
       }
       options.inner*=reach; options.outer*=reach;
-      layers.push(makeLayer(T,group,terrain,setup,shared,stream,options,model));
+      layers.push(makeLayer(T,group,terrain,setup,shared,stream,options,model,
+        options.woodFill?keepForestFloor:null));
     }
+    // High resolves whole curls before they reach the near sightline.
+    // The full-size ring leads the vertex morph; that morph finishes before
+    // either topology swaps, with a separate final fade into rooted sward.
     layer({kind:'BLADE',label:'fescues',size:quality(2.5,2.5,2.5),max:quality(10,9,8),salt:98851,
       compact:budget.clipFescue!==false,
-      density:quality(99,62,41),inner:quality(4.9,4.1,3.55),outer:quality(8.15,7.05,5.95),
-      scale:quality(1.,1.13,1.26),order:2,focus:quality(5.72,1.48,0),fullDetail:quality(4.62,undefined,undefined),
+      density:quality(99,62,41),inner:quality(13.56,4.1,3.55),outer:quality(19.04,7.05,5.95),
+      scale:quality(1.,1.13,1.26),order:2,focus:quality(15.54,1.48,0),fullDetail:quality(13.64,undefined,undefined),
+      focusTail:high?.42:undefined,
       detail:low?null:ribbon(false,true)},ribbon(false));
     layer({kind:'BLADE',label:'young meadow grass',size:quality(2.5,2.5,2.5),
       lowWeave:true,woodFill:quality(.33,.40,.48),max:quality(7,6,6),salt:63279,density:quality(58,39,25),
-      inner:quality(2.62,2.0,1.42),outer:quality(4.98,3.98,3.28),
+      inner:quality(7.10,2.0,1.42),outer:quality(12.30,3.98,3.28),
       scale:quality(1.,1.16,1.33),order:2},undergrass());
     if(budget.arches!==false)layer({kind:'ARCH',label:'crossing flag leaves',
       size:quality(4.5,4.5,4),max:quality(3,2,1),salt:318921,density:quality(8.15,7.45,7.2),
-      inner:quality(11.25,8.65,6.4),outer:quality(18.5,14.75,11.3),
+      inner:quality(22.5,8.65,6.4),outer:quality(37.0,14.75,11.3),
       scale:quality(1.,1.09,1.18),
-      order:2,focus:quality(5.75,3.55,0),fullDetail:quality(4.62,undefined,undefined),
+      order:2,focus:quality(15.16,3.55,0),fullDetail:quality(13.44,undefined,undefined),
+      focusTail:high?.42:undefined,
       detail:low?null:archRibbon(true)},archRibbon());
     layer({kind:'LEAF',label:'dock and plantain',size:quality(4,4,4),max:quality(9,8,7),salt:46416,
       density:quality(9.7,7.2,5.2),inner:quality(6.6,5.0,3.8),outer:quality(11,9,6.6),
@@ -2950,26 +3224,44 @@ void main() {
       density:quality(6.7,5.2,3.8),inner:quality(2.8,2.4,1.8),outer:quality(5.4,4.6,3.9),
       order:2},clover());
     layer({kind:'THATCH',label:'fallen blades',size:quality(3,3,3),max:quality(5,4,3),salt:83152,
-      density:quality(19,15,12),inner:quality(2.5,2.1,1.9),outer:quality(4.5,4.2,3.7),
+      density:quality(19,15,12),inner:quality(5.0,2.1,1.9),outer:quality(9.0,4.2,3.7),
       order:2},ribbon(false));
     layer({kind:'BLOOM',label:'buttercups',size:quality(8,8,7),max:quality(6,5,3),salt:400475,
       density:quality(.91,.70,.48),inner:quality(22,16,12),outer:quality(33,26,19),
       scale:quality(1.,1.04,1.12),order:2,focus:quality(7.5,6.45,0),
       detail:low?null:crown(false,true)},crown(false));
     layer({kind:'EAR',label:'sunlit awns',size:quality(7,7,5),max:3,salt:7994,
-      density:quality(2.7,2.05,1.25),inner:quality(10,8,5.8),outer:quality(16.2,13,9.3),
-      scale:quality(1.,1.02,1.1),order:2,focus:quality(6.6,5.6,0),
+      density:quality(2.7,2.05,1.25),inner:quality(20,8,5.8),outer:quality(32.4,13,9.3),
+      scale:quality(1.,1.02,1.1),order:2,focus:quality(13.2,5.6,0),focusTail:high?.90:undefined,
       detail:low?null:crown(true,true)},crown(true));
     if(!low)layer({kind:'SPIKE',label:'ripened seedheads',size:7,max:mid?4:5,salt:740893,
-      density:mid?.19:.25,inner:mid?11.2:13.6,outer:mid?17.1:20.8,order:2},seedSpike());
-    // Fill the gaps between geometric tufts with more of the same seeded
-    // cards. Only the candidate budget grows; habitat, height and reach do not.
+      density:mid?.19:.25,inner:mid?11.2:27.2,outer:mid?17.1:41.6,order:2},seedSpike());
+    // Carry the existing rooted card bed farther beneath the individual
+    // blades, but overlap the outer textured layer instead of doubling its
+    // world radius. All candidate seeds, heights and densities stay fixed.
     layer({kind:'SWARD',label:'mixed sward',size:quality(8,8,7),max:1,salt:6718,
-      density:quality(21.3,16.,12.8),woodFill:quality(.50,.63,.74),inner:quality(18,13,10),outer:quality(28,22.5,17),
-      start:quality(1.68,1.1,.60),end:quality(4.02,3.44,2.73),scale:quality(1.,1.11,1.23),order:3},mat());
+      density:quality(21.3,16.,12.8),woodFill:quality(.50,.63,.74),inner:quality(28,13,10),outer:quality(43,22.5,17),
+      start:quality(3.36,1.1,.60),end:quality(8.04,3.44,2.73),scale:quality(1.,1.11,1.23),order:3},mat());
     layer({kind:'SWARD',texture:distantAtlas,label:'outer meadow',size:quality(17,15,12),max:1,salt:48357,
       density:quality(6.95,5.42,4.1),infill:quality(1.42,.40,0),inner:quality(62,46,32),outer:quality(87,68,50),
-      start:quality(11,7.8,5),end:quality(23,16.4,12),scale:quality(.96,1.10,1.27),order:4},mat());
+      start:quality(18,7.8,5),end:quality(34,16.4,12),scale:quality(.96,1.10,1.27),order:4},mat());
+    if(terrain.pathVerge&&terrain.pathPatch) {
+      // Permanent world locations, full polygons at every admitted range.
+      // The layer is absent from ordinary tiles, even with High's wider view.
+      layer({kind:'BLADE',label:'rooted trail seedlings',trailVerge:'blade',
+        size:5,max:5,salt:174119,density:quality(38,41,44),
+        inner:quality(29,25,22),outer:quality(43,38,34),order:2},ribbon(false,true));
+      layer({kind:'ARCH',label:'woodland fern fronds',trailVerge:'fern',
+        size:5,max:5,salt:942119,density:quality(2.1,1.8,1.65),
+        inner:quality(27,24,21),outer:quality(41,36,32),order:2},trailFrond());
+    }
+    if(terrain.creekFace&&terrain.creekFacePatch) {
+      // Only a narrow chunk of the combe needs the long-lived physical
+      // blades. No other meadow patch acquires this extra geometry.
+      layer({kind:'BLADE',label:'rooted brook shoulder',creekFaces:true,
+        size:5,max:6,salt:682117,density:quality(59,64,69),
+        inner:quality(33,31,29),outer:quality(56,51,46),order:2},ribbon(false));
+    }
     const clip=new T.Matrix4(),lastClip=new T.Matrix4(),frustum=ctx.camera.isCamera?new T.Frustum():null;
     let time=0,px=Infinity,pz=Infinity,revision=ctx.viewRevision;
     function update(dt,t) {

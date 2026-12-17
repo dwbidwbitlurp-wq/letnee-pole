@@ -136,3 +136,10 @@ noscript { position: fixed; inset: 0; display: grid; place-items: center; paddin
 .touch .berry-pick { left:auto; top:auto; right:calc(env(safe-area-inset-right) + 22px); bottom:calc(env(safe-area-inset-bottom) + 78px); min-height:44px; transform:none }
 .touch .berry-pick kbd { display:none }
 #help .berry-basket { margin-top:.7rem; color:#e3efcf }
+
+/* FPS is optional; the ordinary HUD never reports developer diagnostics. */
+#fps-hud { position: absolute; z-index: 4; left: max(.6rem, env(safe-area-inset-left)); top: max(.5rem, env(safe-area-inset-top)); padding: .3rem .55rem; border: 1px solid #e8f4e62c; border-radius: .45rem; color: #f0ffe7; background: #0c190dda; font: 600 .875rem/1.35 ui-monospace, monospace; font-variant-numeric: tabular-nums; pointer-events: none; }
+#fps-setting { display: flex; align-items: center; gap: .55rem; min-height: 36px; clear: both; margin-top: .35rem; cursor: pointer; }
+#fps-setting input { width: 1.15rem; height: 1.15rem; margin: 0; accent-color: var(--accent); }
+#fps-setting input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#fps-setting[hidden] { display: none; }

@@ -166,7 +166,8 @@
           // opaque glints and exposed gravel to a continuous white stripe.
           float foamPattern=rippleNoise(vec2(s*10.+shift*7.,(along-t*.85)*5.));
           float shoal=rippleNoise(vec2(s*5.1+shift*12.,v*1.04));
-          float foam=rapids*smoothstep(.49,.85,foamPattern)*smoothstep(.50,.96,sin(p))*
+          float brokenCrests=smoothstep(.51,.89,rippleNoise(vec2(vBrook.x*.74,v*.61+12.8)));
+          float foam=rapids*brokenCrests*smoothstep(.52,.87,foamPattern)*smoothstep(.60,.97,sin(p))*
                      (1.-smoothstep(.10,.24,d*(.72+.40*shoal)))*band(p,1.);
           // Connected riffle facets travel together for part of a reach,
           // then dissolve into the quiet transparent pools. Heat-shifted
@@ -179,7 +180,7 @@
           float f=clamp(.073+fresnel*.94+.081*lane+.035*open,.081,.87);
           float absorb=transmission*.42;
           float reflectionWeight=f*(1.-absorb);
-          float white=shine*.91+foam*.57+riffle*.21*(.31+.69*dapple)*(1.-.49*vBearing.z);
+          float white=shine*.91+foam*.39+riffle*.198*(.31+.69*dapple)*(1.-.49*vBearing.z);
           vec3 reflected=clamp(sky*(.92-.34*cover),vec3(0.),vec3(.8));
           vec3 total=body*absorb+reflected*reflectionWeight+mix(cLight,vec3(.85,.93,1.),riffle*.42)*white;
           float al=max(.001,clamp(absorb+reflectionWeight+white,.0,.93));
@@ -200,26 +201,98 @@
     }
     let seed=8128149;
     const L=land.streamStart-land.streamEnd, segments=10;
-    const pebbleMat=new T.MeshLambertMaterial({color:0xffffff});
-    const stoneGeo=new T.IcosahedronGeometry(1,small?0:1);
-    // Plane one face and chip the rest. Repeated vertices use the same
-    // transform, so the small closed stones keep their silhouettes watertight.
-    const corners=stoneGeo.attributes.position;
-    for(let i=0;i<corners.count;i++){
-      const x=corners.getX(i),y=corners.getY(i),z=corners.getZ(i);
-      const n=1.+.11*Math.sin(13.71*x+5.23*y-4.81*z)+.039*Math.cos(9.*z+5.9*x);
-      corners.setXYZ(i,x*n+.08*y,Math.min(.62,y*n),z*n-.11*x);
+    // Silt-rounding erases the facet normals, not all of the shape. Weld a
+    // deformed geodesic shell before accumulating normals, then instance it
+    // with assorted inclinations / thicknesses within the exposed deposit.
+    function waterworn(detail,thin) {
+      const blank=new T.IcosahedronGeometry(1,detail), corners=blank.attributes.position;
+      const pos=[],inds=[],weld=new Map();
+      for(let q=0;q<corners.count;q++){
+        const a=corners.getX(q),b=corners.getY(q),c=corners.getZ(q);
+        const id=[a,b,c].map(v=>Math.round(v*1e5)).join('/');
+        let i=weld.get(id);
+        if(i===undefined){
+          const lobe=1.+.092*Math.sin(3.43*a-2.27*b+4.14*c)+.062*Math.cos(4.32*a+3.1*b-1.42*c)
+                     +.027*Math.sin(7.6*a+5.88*b+3.95*c);
+          const shoulder=b<0?b*(.96+.07*a):b*(1.106-.324*b+.092*c);
+          const x=a*lobe+.09*b+.056*(1.-c*c),y=shoulder*(.93+.13*lobe)*(thin?.86:1.),
+                z=c*lobe-.09*a+.063*b*b;
+          i=pos.length/3;pos.push(x,y,z);weld.set(id,i);
+        }
+        inds.push(i);
+      }
+      blank.dispose();
+      const mesh=new T.BufferGeometry();
+      mesh.setIndex(inds);mesh.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+      mesh.computeVertexNormals();mesh.computeBoundingSphere();
+      return mesh;
     }
-    stoneGeo.computeVertexNormals();
+    const forms=[waterworn(small?0:1,true),waterworn(small?2:3,false)];
+    const pebbleMat=new T.MeshStandardMaterial({color:0xffffff,roughness:.89,metalness:0.});
+    pebbleMat.name='Brook / worn mineral and wet seams';
+    pebbleMat.customProgramCacheKey=()=> 'brook-waterworn-v1';
+    pebbleMat.onBeforeCompile=shader=>{
+      shader.vertexShader=shader.vertexShader.replace('#include <common>',`
+        #include <common>
+        attribute vec3 stoneStage;
+        varying vec3 vMineral;
+        varying vec2 vWetLine;
+      `).replace('#include <project_vertex>',`
+        vec3 root=instanceMatrix[3].xyz;
+        vec3 stone=(instanceMatrix*vec4(transformed,1.)).xyz;
+        vMineral=transformed*.51+root*.079;
+        vWetLine=vec2(stone.y-stoneStage.x-(stone.z-root.z)*stoneStage.y,stoneStage.z);
+        #include <project_vertex>
+      `);
+      shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`
+        #include <common>
+        varying vec3 vMineral;
+        varying vec2 vWetLine;
+        float gravelHash(vec2 q){
+          vec3 a=fract(vec3(q.xyx)*.1031);
+          a+=dot(a,a.yzx+33.33);
+          return fract((a.x+a.y)*a.z);
+        }
+        float gravelNoise(vec2 q) {
+          vec2 n=floor(q),p=fract(q);
+          p=p*p*(3.-2.*p);
+          return mix(mix(gravelHash(n),gravelHash(n+vec2(1.,0.)),p.x),
+                     mix(gravelHash(n+vec2(0.,1.)),gravelHash(n+vec2(1.)),p.x),p.y);
+        }
+      `).replace('#include <color_fragment>',`
+        #include <color_fragment>
+        vec3 mineral=vMineral;
+        float rootTone=vWetLine.y;
+        float mottling=gravelNoise(vec2(mineral.x*4.4+.84*mineral.y,mineral.z*4.1-1.06*mineral.y));
+        float wet=1.-smoothstep(-.012,.045,vWetLine.x+(mottling-.5)*.021);
+        float beds=dot(mineral,vec3(3.1,14.4,-5.7))+2.7*mottling+rootTone*6.28;
+        float grainPhase=dot(mineral,vec3(48.13,32.62,-41.83));
+        float grit=sin(grainPhase)*sin(mineral.z*51.7+mineral.y*13.9);
+        grit*=1.-smoothstep(.42,2.1,fwidth(grainPhase));
+        float layers=smoothstep(.71,.95,sin(beds))*(1.-smoothstep(.49,1.55,fwidth(beds)));
+        float seams=layers*(.06+.20*smoothstep(.28,.91,rootTone))*smoothstep(.27,.65,mottling);
+        float low=1.-.39*wet;
+        diffuseColor.rgb*=low*(.81+.29*mottling+.084*grit+seams);
+        diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(.93,.985,1.035),wet*.76);
+      `).replace('#include <roughnessmap_fragment>',`
+        #include <roughnessmap_fragment>
+        roughnessFactor=mix(roughnessFactor,.49+.16*mottling,wet);
+      `);
+    };
     const m=new T.Object3D(), pigment=new T.Color(), rocks=[];
     for(let k=0;k<segments;k++){
       const length=L/segments, at=land.streamStart-(k+.5)*length;
       const stoneCount=Math.floor(length*(small?6.9:14.0));
       const bankStones=3;
-      const rock=new T.InstancedMesh(stoneGeo,pebbleMat,stoneCount+bankStones);
-      rock.name='Brook gravel / reach '+(k+1);
-      rock.receiveShadow=true;
-      let used=0;
+      const banks=[0,1].map(j=>{
+        const geo=forms[j].clone();
+        const wetLevels=new T.InstancedBufferAttribute(new Float32Array((stoneCount+bankStones)*3),3);
+        geo.setAttribute('stoneStage',wetLevels);
+        const rock=new T.InstancedMesh(geo,pebbleMat,stoneCount+bankStones);
+        rock.name=(j===0?'Brook gravel / reach ':'Brook worn cobbles / reach ')+(k+1);
+        rock.receiveShadow=true;
+        return {rock,wetLevels,used:0};
+      });
       const bars=[];
       for(let j=0;j<5;j++)bars.push({
         z:at+(.90*(j+random()*.72)/5-.45)*length,side:random()<.50?-1:1,
@@ -240,22 +313,30 @@
         const size=special?.061+.124*random()**1.73:
                           sorted?.022+.089*random()**1.82:.025+.132*random()**2.66;
         if(p.gate<.3&&!special)continue;
-        m.position.set(x,ground+size*.09,z);
-        m.scale.set(size*(.88+.67*random()),size*(.32+.41*random()),size*(.75+.88*random()));
+        m.position.set(x,ground-size*.135,z);
+        m.scale.set(size*(.79+.78*random()),size*(.41+.36*random()),size*(.62+1.00*random()));
         m.rotation.set((random()-.5)*.8,random()*6.283,(random()-.5)*.7);
         m.updateMatrix();
-        const wet=ground<p.y+.025, family=random(), chalk=family>.71;
-        const base=(.64+random()*.61)*(wet?.68:1.09);
+        const family=random(), chalk=family>.72;
+        const base=.70+.50*random();
         // Several sediment populations. Quartz catches a few pale flecks;
         // muted warm limestone and blue-grey shale make up the rest.
-        const tone=chalk?[.52,.484,.39]:family<.20?[.118,.128,.123]:
-                        family<.47?[.235,.198,.155]:[.318,.302,.255];
+        const tone=chalk?[.478,.444,.37]:family<.16?[.128,.144,.153]:
+                        family<.34?[.203,.163,.126]:family<.54?[.228,.245,.224]:
+                        [.350,.309,.235];
         pigment.setRGB(base*tone[0],base*tone[1],base*tone[2]);
-        rock.setMatrixAt(used,m.matrix);rock.setColorAt(used,pigment);used++;
+        const cluster=banks[Number(size>=.061 || special)];
+        cluster.rock.setMatrixAt(cluster.used,m.matrix);
+        cluster.rock.setColorAt(cluster.used,pigment);
+        cluster.wetLevels.setXYZ(cluster.used,p.y,p.grade,family);
+        cluster.used++;
       }
-      rock.count=used;
-      rock.computeBoundingSphere();
-      rocks.push(rock);groups.add(rock);
+      for(const {rock,used} of banks) {
+        rock.count=used;
+        if(!used){rock.geometry.dispose();rock.dispose();continue;}
+        rock.computeBoundingSphere();
+        rocks.push(rock);groups.add(rock);
+      }
     }
     // Willow seedlings and moisture-loving broadleaf clumps occupy isolated
     // toes of the banks. Geometry is static, sparse and rooted; it never
@@ -321,8 +402,9 @@
       },
       dispose(){
         ctx.scene.remove(groups);water.dispose();optics.dispose();clear.dispose();
-        for(const rock of rocks)rock.dispose();
-        stoneGeo.dispose();pebbleMat.dispose();riparian.dispose();leafMat.dispose();
+        for(const rock of rocks){rock.geometry.dispose();rock.dispose();}
+        for(const form of forms)form.dispose();
+        pebbleMat.dispose();riparian.dispose();leafMat.dispose();
       }
     };
   }
